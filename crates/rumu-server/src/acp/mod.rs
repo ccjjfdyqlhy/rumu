@@ -118,6 +118,8 @@ fn internal(message: impl Into<String>) -> Error {
 /// Serve ACP on stdin/stdout until the client hangs up.
 pub async fn run(home: &Path) -> anyhow::Result<()> {
     let booted = boot::boot(home).await?;
+    let cli_env = crate::cli::spawn_local(booted.state.clone()).await?;
+    booted.state.workspace.set_cli(cli_env);
     let rumu = Rumu {
         state: booted.state.clone(),
     };

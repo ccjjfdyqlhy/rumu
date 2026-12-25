@@ -203,6 +203,7 @@ impl Structured for TaskDone {
 /// `offset` / `limit` when it exceeds the tool-output cap.
 pub fn task_output_hint(id: &TaskId) -> String {
     format!(
-        "read {RUMU_WORKSPACE}:/tasks/{id}/output for the whole output (page with `offset`/`limit`)"
+        "read {RUMU_WORKSPACE}:/tasks/{id}/output for the whole output (page with `offset`/`limit`, \
+         or pipe it in local bash with `rumu read {RUMU_WORKSPACE}:/tasks/{id}/output | …`)"
     )
 }

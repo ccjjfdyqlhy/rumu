@@ -267,7 +267,11 @@ impl Node for Task {
     async fn read(&self, at: &At<'_>, offset: Option<u64>, limit: Option<u64>) -> Out {
         let text = self.list(at).await?.content.text;
         let text = slice_lines(text, offset, limit).map_err(ToolError::model)?;
-        Ok(ToolOutput::ok(capped_view(text)))
+        Ok(ToolOutput::ok(if at.uncapped {
+            text
+        } else {
+            capped_view(text)
+        }))
     }
 
     fn actions(&self) -> &'static [ActionSpec] {
@@ -344,7 +348,11 @@ impl Node for TaskOutput {
     async fn read(&self, at: &At<'_>, offset: Option<u64>, limit: Option<u64>) -> Out {
         let text = self.list(at).await?.content.text;
         let text = slice_lines(text, offset, limit).map_err(ToolError::model)?;
-        Ok(ToolOutput::ok(capped_view(text)))
+        Ok(ToolOutput::ok(if at.uncapped {
+            text
+        } else {
+            capped_view(text)
+        }))
     }
 }
 
@@ -486,8 +494,9 @@ fn capped_view(text: String) -> String {
     if total <= OUTPUT_LIMIT {
         return text;
     }
-    let note =
-        format!("\n… [truncated, {total} chars total; pass `offset`/`limit` to page through it]");
+    let note = format!(
+        "\n… [truncated, {total} chars total; pass `offset`/`limit` to page through it, or use `rumu read` in local bash]"
+    );
     let keep = OUTPUT_LIMIT.saturating_sub(note.chars().count());
     let head: String = text.chars().take(keep).collect();
     format!("{head}{note}")

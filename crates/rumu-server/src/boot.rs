@@ -124,6 +124,7 @@ pub async fn boot(home: &Path) -> Result<Booted> {
             decks,
             home: home.to_owned(),
             workspaces,
+            workspace: plugins.workspace(),
             blobs,
             settings,
             mcp,

@@ -4,6 +4,7 @@
 mod acp;
 mod auth;
 mod boot;
+mod cli;
 #[cfg(unix)]
 mod login_env;
 mod remote;
@@ -35,16 +36,26 @@ static MALLOC_CONF: &[u8; 10] = b"narenas:8\0";
 pub const VERSION: &str = env!("RUMU_VERSION");
 
 fn main() -> Result<()> {
-    let acp = match std::env::args().nth(1).as_deref() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = cli::try_run(&args) {
+        std::process::exit(code);
+    }
+    let acp = match args.first().map(String::as_str) {
         None => false,
         Some("acp") => true,
         Some("-V" | "--version") => {
             println!("rumu {VERSION}");
             return Ok(());
         }
+        Some("-h" | "--help") => {
+            println!("usage: rumu [acp | read | list | search | --version]");
+            return Ok(());
+        }
         #[cfg(unix)]
         Some(login_env::PRINT_ARG) => return Ok(login_env::print()?),
-        Some(other) => bail!("unknown command `{other}` (usage: rumu [acp | --version])"),
+        Some(other) => bail!(
+            "unknown command `{other}` (usage: rumu [acp | read | list | search | --version])"
+        ),
     };
     // Before the runtime starts its threads: this sets environment variables.
     #[cfg(unix)]
@@ -82,6 +93,10 @@ async fn run(acp: bool, login_env: Option<Result<String, String>>) -> Result<()>
     let addr = SocketAddr::new(host, port);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let addr = listener.local_addr()?;
+    booted
+        .state
+        .workspace
+        .set_cli(cli::env_for(&home, addr, &token));
     info!(home = %home.display(), %addr, "rumu {VERSION} listening on http://{addr}");
     let browser_host = if host.is_unspecified() {
         if host.is_ipv6() {

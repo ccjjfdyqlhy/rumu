@@ -142,7 +142,11 @@ whole buffered output, which `bash` watch events number their lines in. A
 task's record lives in its session's journal, so a restart of rumu keeps the
 table: a task that was still running comes back as `lost`, with a note
 saying so, rather than quietly vanishing.
-`search` marks each hit `card`, `session` or `action`.
+`search` marks each hit `card`, `session` or `action`. In local `bash`,
+`rumu read <path>`, `rumu list [path]` and `rumu search <query> [--scope
+<path>]` read any workspace or `@rumu` path uncapped so VFS content can be
+piped into standard shell filters (`grep`, `jq`, `awk`) without counting as a
+card read for CAS.
 
 Which set a workspace is in shows in its path, not in a field:
 

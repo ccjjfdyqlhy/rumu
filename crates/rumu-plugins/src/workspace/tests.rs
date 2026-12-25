@@ -6921,3 +6921,155 @@ async fn plugin_mounts_serve_their_paths() {
         out.content.text
     );
 }
+
+#[tokio::test]
+async fn cli_read_uncapped_task_output_and_raw_file() {
+    use rumu_core::{Content, TaskId, TaskInfo, TaskKind, TaskStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    // Raw file without trailing newline + non-UTF8 bytes.
+    let bin = dir.path().join("raw.bin");
+    let raw_bytes = vec![0x00, 0x01, 0xff, b'o', b'k'];
+    std::fs::write(&bin, &raw_bytes).unwrap();
+    std::fs::write(dir.path().join("lines.txt"), "a\nb\nc\nd").unwrap();
+
+    let (plugin, host, cx, _home) = setup(dir.path(), false);
+
+    // Task output well over OUTPUT_LIMIT (20_000 chars) with a needle at the end.
+    let mut big = String::new();
+    for i in 1..=800 {
+        big.push_str(&format!("line-{i:04} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"));
+    }
+    big.push_str("NEEDLE_AT_THE_VERY_END\n");
+    let info = TaskInfo {
+        id: TaskId::from("t-big"),
+        session: cx.session.clone(),
+        branch: cx.branch.clone(),
+        call_id: "c1".into(),
+        kind: TaskKind::Tool {
+            name: "bash".into(),
+            args_summary: "big".into(),
+        },
+        summary: "big".into(),
+        status: TaskStatus::Done,
+        started_at: 1,
+        ended_at: Some(2),
+        truncated: true,
+        is_error: false,
+        resident: false,
+        result: Some(Content::text("")),
+        data: None,
+    };
+    host.tasks.lock().unwrap().push((info, big));
+
+    // Model `read` caps the output; `cli_read` returns all of it uncapped.
+    let model_out = plugin
+        .call_tool("read", json!({ "path": "@rumu:/tasks/t-big/output" }), &cx)
+        .await
+        .unwrap();
+    assert!(!model_out.content.text.contains("NEEDLE_AT_THE_VERY_END"));
+    assert!(model_out.content.text.contains("rumu read"));
+
+    let cli_bytes = plugin
+        .cli_read("@rumu:/tasks/t-big/output", None, None, &cx)
+        .await
+        .unwrap();
+    let cli_text = String::from_utf8(cli_bytes).unwrap();
+    assert!(cli_text.contains("line-0001"));
+    assert!(cli_text.contains("NEEDLE_AT_THE_VERY_END\n"));
+
+    // Whole real file comes back byte-for-byte; sliced reads are newline-terminated.
+    let got_bin = plugin.cli_read("raw.bin", None, None, &cx).await.unwrap();
+    assert_eq!(got_bin, raw_bytes);
+    let sliced = plugin
+        .cli_read("lines.txt", Some(2), Some(2), &cx)
+        .await
+        .unwrap();
+    assert_eq!(sliced, b"b\nc\n");
+}
+
+#[tokio::test]
+async fn cli_read_card_does_not_mark_read_or_bump_usage() {
+    let home = card_home();
+    crate::testutil::put_card(home.path(), "main", "topic", "hello from card\n");
+    let card = deck_card(home.path(), "topic");
+    let (plugin, _host, cx) = card_plugin_for(home.path());
+    let dir = plugin.decks().get(crate::testutil::MAIN_DECK).unwrap().dir;
+    let now = rumu_core::now();
+    let score = || {
+        rumu_cards::usage_index::scores(&dir, now)
+            .get(card.id().unwrap())
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let before = score();
+
+    let bytes = plugin
+        .cli_read("@rumu:/cards/self/topic", None, None, &cx)
+        .await
+        .unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("hello from card"));
+
+    // Usage index was not bumped.
+    assert_eq!(score(), before, "cli_read must not bump usage index");
+
+    // Editing without a real `read` tool call is still refused by CAS.
+    let edit = plugin
+        .call_tool(
+            "edit",
+            json!({
+                "path": "@rumu:/cards/self/topic",
+                "old_string": "hello",
+                "new_string": "bye",
+            }),
+            &cx,
+        )
+        .await
+        .unwrap();
+    assert!(edit.is_error, "edit should fail without a real read");
+
+    // `cli_list` and `cli_search` work on mounted cards too.
+    let listed = plugin
+        .cli_list(Some("@rumu:/cards/self"), &cx)
+        .await
+        .unwrap();
+    assert!(listed.contains("topic"), "{listed}");
+    let found = plugin
+        .cli_search("hello", Some("@rumu:/cards"), None, &cx)
+        .await
+        .unwrap();
+    assert!(found.contains("self/topic"), "{found}");
+}
+
+#[tokio::test]
+async fn cli_env_exported_to_local_bash() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let (plugin, _host, cx, _home) = setup(dir.path(), false);
+    plugin.set_cli(super::CliEnv {
+        url: "http://127.0.0.1:43210".into(),
+        token: "tok-secret".into(),
+        bin_dir: Some(bin.path().to_path_buf()),
+    });
+
+    let out = plugin
+        .call_tool(
+            "bash",
+            json!({ "command": "printf '%s|%s|%s|%s' \"$RUMU_CLI_URL\" \"$RUMU_CLI_TOKEN\" \"$RUMU_BRANCH\" \"$PATH\"" }),
+            &cx,
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", out.content.text);
+    let expected = format!("http://127.0.0.1:43210|tok-secret|{}|", cx.branch.0);
+    assert!(out.content.text.contains(&expected), "{}", out.content.text);
+    #[cfg(unix)]
+    assert!(
+        out.content
+            .text
+            .contains(&bin.path().to_string_lossy().to_string()),
+        "{}",
+        out.content.text
+    );
+}

@@ -105,14 +105,16 @@ impl vfs::Node for Sessions {
         if lines.is_empty() {
             return Ok("no sessions yet".into());
         }
-        let older = lines.len().saturating_sub(LIST_SESSIONS);
-        if older > 0 {
-            lines.truncate(LIST_SESSIONS);
-            lines.push(format!(
-                "… {older} older: `read {WS}:{}` with `offset: {}` pages them",
-                at.abs,
-                LIST_SESSIONS + 1
-            ));
+        if !at.uncapped {
+            let older = lines.len().saturating_sub(LIST_SESSIONS);
+            if older > 0 {
+                lines.truncate(LIST_SESSIONS);
+                lines.push(format!(
+                    "… {older} older: `read {WS}:{}` with `offset: {}` pages them",
+                    at.abs,
+                    LIST_SESSIONS + 1
+                ));
+            }
         }
         Ok(lines.join("\n").into())
     }
@@ -120,7 +122,7 @@ impl vfs::Node for Sessions {
     /// Unpaged, the listing; with `offset` / `limit`, the lines of every
     /// session.
     async fn read(&self, at: &At<'_>, offset: Option<u64>, limit: Option<u64>) -> Out {
-        if offset.is_none() && limit.is_none() {
+        if !at.uncapped && offset.is_none() && limit.is_none() {
             return self.listing(at).await;
         }
         page_sessions(at, offset, limit)
@@ -194,7 +196,7 @@ impl vfs::Node for AssistantSessions {
     }
 
     async fn read(&self, at: &At<'_>, offset: Option<u64>, limit: Option<u64>) -> Out {
-        if offset.is_none() && limit.is_none() {
+        if !at.uncapped && offset.is_none() && limit.is_none() {
             return self.listing(at).await;
         }
         page_sessions(at, offset, limit)
@@ -381,7 +383,7 @@ impl vfs::Node for BranchNode {
     /// Unpaged, the listing; with `offset` / `limit`, lines of the whole
     /// transcript.
     async fn read(&self, at: &At<'_>, offset: Option<u64>, limit: Option<u64>) -> Out {
-        if offset.is_none() && limit.is_none() {
+        if !at.uncapped && offset.is_none() && limit.is_none() {
             return self.listing(at).await;
         }
         slice_lines(branch_transcript(at, None)?, offset, limit)

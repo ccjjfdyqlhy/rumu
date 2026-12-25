@@ -388,6 +388,9 @@ pub(super) struct At<'a> {
     pub cx: &'a Cx,
     /// The mount and its plugin, for a path under a plugin's mount.
     mount: Option<(PluginMount, Arc<StdioPlugin>)>,
+    /// Uncapped, side-effect-free read for the local CLI (`rumu read/list/search`):
+    /// skips tool-output truncation, listing caps and read-tracking markers.
+    pub uncapped: bool,
 }
 
 impl At<'_> {
@@ -539,6 +542,7 @@ impl WorkspacePlugin {
                 state,
                 cx,
                 mount: None,
+                uncapped: false,
             },
         ))
     }
@@ -574,6 +578,7 @@ impl WorkspacePlugin {
                 state,
                 cx,
                 mount: Some(mount),
+                uncapped: false,
             },
         ))
     }

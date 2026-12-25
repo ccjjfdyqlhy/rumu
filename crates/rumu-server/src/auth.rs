@@ -56,6 +56,17 @@ impl Token {
         &self.0
     }
 
+    /// One random in-memory token, never written to disk (used by `rumu acp`'s
+    /// process-private loopback CLI listener).
+    pub fn ephemeral() -> Self {
+        let value = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        Self(value.into())
+    }
+
     fn accepts(&self, headers: &HeaderMap) -> bool {
         // An explicit but invalid bearer must not fall back to a saved cookie.
         let candidate = if let Some(value) = headers.get(AUTHORIZATION) {

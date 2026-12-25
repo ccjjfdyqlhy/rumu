@@ -45,7 +45,7 @@ mod tests;
 
 pub use backend::BackendError;
 pub use revert::{RevertAction, RevertFile, RevertPlan, revert_files, revert_note, revert_plan};
-pub use tools::{read_file, save_page, snapshot_file};
+pub use tools::{CLI_BRANCH_ENV, CLI_TOKEN_ENV, CLI_URL_ENV, read_file, save_page, snapshot_file};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -60,6 +60,20 @@ use tracing::warn;
 
 use backend::{Backend, LocalBackend, SshBackend};
 use rumu_cards::Decks;
+
+/// Connection details exported to local `bash` invocations so the `rumu` CLI
+/// (`rumu read`, `rumu list`, `rumu search`) can reach the running instance
+/// for the calling branch.
+#[derive(Clone, Debug)]
+pub struct CliEnv {
+    /// Base URL of the local HTTP endpoint (e.g. `http://127.0.0.1:7878`).
+    pub url: String,
+    /// Bearer token accepted by the endpoint.
+    pub token: String,
+    /// Optional directory containing the `rumu` binary or symlink, prepended
+    /// to `PATH` so `rumu` works even when not installed system-wide.
+    pub bin_dir: Option<PathBuf>,
+}
 
 pub struct WorkspacePlugin {
     home: PathBuf,
@@ -95,6 +109,9 @@ pub struct WorkspacePlugin {
     /// `(starter, started)` session pairs `session.create` made since boot:
     /// the starter may wait on the started one even when it cannot see it.
     started: Mutex<std::collections::HashSet<(rumu_core::SessionId, rumu_core::SessionId)>>,
+    /// Local CLI endpoint exported to local `bash` calls once the server
+    /// listener is bound.
+    cli: std::sync::OnceLock<CliEnv>,
 }
 
 impl WorkspacePlugin {
@@ -114,7 +131,13 @@ impl WorkspacePlugin {
             watch_timing: Default::default(),
             watches: Mutex::new(HashMap::new()),
             started: Mutex::new(std::collections::HashSet::new()),
+            cli: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Advertise the local CLI endpoint to local `bash` invocations.
+    pub fn set_cli(&self, env: CliEnv) {
+        let _ = self.cli.set(env);
     }
 
     /// Serve `@rumu:/mcp` from `hub`.

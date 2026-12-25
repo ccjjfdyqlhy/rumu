@@ -130,6 +130,7 @@ pub struct AppState {
     pub decks: Decks,
     pub home: std::path::PathBuf,
     pub workspaces: Workspaces,
+    pub workspace: Arc<rumu_plugins::WorkspacePlugin>,
     pub blobs: Blobs,
     pub settings: Arc<Settings>,
     pub mcp: Arc<rumu_plugins::McpHub>,
@@ -156,7 +157,8 @@ pub fn router(state: AppState, token: crate::auth::Token) -> Router {
         .route("/blobs/{hash}", get(blob_get))
         .route("/files/{session}", get(file_image))
         .route("/plugins/{name}/{*file}", get(plugin_file))
-        .route("/m/{machine}/{*rest}", any(crate::remote::forward));
+        .route("/m/{machine}/{*rest}", any(crate::remote::forward))
+        .merge(crate::cli::routes());
     crate::auth::protect(routes, token)
         .fallback(static_asset)
         .with_state(state)

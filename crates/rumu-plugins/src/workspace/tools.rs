@@ -170,7 +170,10 @@ sandboxed, as a page of no origin: anything may load over https (scripts, styles
 `fetch` where CORS allows any origin), nothing over http; `rumu.prompt(text)` puts text in the user's message box for them to send.\n\n\
 `@rumu` holds rumu's own data as paths (no bash): `list @rumu:/` shows what is there, and \
 `list` on any of its paths says what it holds, what may be written and what asks the user, and \
-the actions `invoke` runs on it. Its cards (`@rumu:/cards/<mount>/<path>`) are your memory: \
+the actions `invoke` runs on it. In local `bash`, `rumu read <path>`, `rumu list [path]` and \
+`rumu search <query> [--scope <path>]` read any workspace or `@rumu` path uncapped for piping \
+into shell tools (read-only; reading a card through the CLI does not count as having read it \
+for writes). Its cards (`@rumu:/cards/<mount>/<path>`) are your memory: \
 `read` gives an editable view (YAML frontmatter, then the body); a write is refused if the card \
 changed since your read — re-read and merge. Card edits survive a rewind.";
 
@@ -1087,7 +1090,7 @@ impl WorkspacePlugin {
         )?;
         let effects = self.maybe_inject_agents(cx, &ws).await;
         let backend = self.backend_for(&ws);
-        let command = with_scratch_dir(state, &ws, &args.command);
+        let command = with_local_env(state, &ws, cx, self.cli.get(), &args.command);
         // Stream every chunk to the UI (tool.progress) / the task buffer
         // (task.progress), and to the watch. The kernel applies `timeout` to a
         // foreground call (moving it to the background); a background one
@@ -1364,26 +1367,85 @@ impl WorkspacePlugin {
 
 /// The variable a local `bash` finds the `@scratch` directory in.
 const SCRATCH_DIR_ENV: &str = "RUMU_SCRATCH_DIR";
+/// Environment variables exported to local `bash` so the `rumu` CLI can reach
+/// this instance on behalf of the calling branch.
+pub const CLI_URL_ENV: &str = "RUMU_CLI_URL";
+pub const CLI_TOKEN_ENV: &str = "RUMU_CLI_TOKEN";
+pub const CLI_BRANCH_ENV: &str = "RUMU_BRANCH";
 
-/// `command` with [`SCRATCH_DIR_ENV`] exported when it runs on this
-/// machine, where the scratch directory is: in bash `@scratch` is only a
-/// folder name. A command naming the variable creates the directory, as
-/// using the workspace does.
-fn with_scratch_dir(state: &PathState, ws: &Workspace, command: &str) -> String {
-    let scratch = state
+/// `command` prefixed with local-machine environment exports:
+/// - [`SCRATCH_DIR_ENV`] (creating `@scratch` lazily when the command mentions
+///   it);
+/// - when `cli` is set: [`CLI_URL_ENV`], [`CLI_TOKEN_ENV`], [`CLI_BRANCH_ENV`],
+///   and `bin_dir` prepended to `PATH` so `rumu read/list/search` work without
+///   a system-wide install.
+///
+/// Remote (`ssh`) workspaces are returned untouched.
+fn with_local_env(
+    state: &PathState,
+    ws: &Workspace,
+    cx: &Cx,
+    cli: Option<&super::CliEnv>,
+    command: &str,
+) -> String {
+    if ws.ssh.is_some() {
+        return command.to_owned();
+    }
+    let mut prefix = String::new();
+    if let Some(scratch) = state
         .workspaces
         .iter()
-        .find(|w| w.name == SCRATCH_WORKSPACE);
-    let Some(scratch) = scratch.filter(|_| ws.ssh.is_none()) else {
-        return command.to_owned();
-    };
-    if command.contains(SCRATCH_DIR_ENV) {
-        let _ = std::fs::create_dir_all(scratch.root.as_str());
+        .find(|w| w.name == SCRATCH_WORKSPACE)
+    {
+        if command.contains(SCRATCH_DIR_ENV) {
+            let _ = std::fs::create_dir_all(scratch.root.as_str());
+        }
+        prefix.push_str(&format!(
+            "export {SCRATCH_DIR_ENV}={}\n",
+            sh_quote(scratch.root.as_str())
+        ));
     }
-    format!(
-        "export {SCRATCH_DIR_ENV}={}\n{command}",
-        sh_quote(scratch.root.as_str())
-    )
+    if let Some(cli) = cli {
+        prefix.push_str(&format!(
+            "export {CLI_URL_ENV}={} {CLI_TOKEN_ENV}={} {CLI_BRANCH_ENV}={}\n",
+            sh_quote(&cli.url),
+            sh_quote(&cli.token),
+            sh_quote(&cx.branch.0),
+        ));
+        if let Some(bin_dir) = &cli.bin_dir {
+            let dir = bin_dir.to_string_lossy();
+            #[cfg(unix)]
+            prefix.push_str(&format!("export PATH={}:\"$PATH\"\n", sh_quote(&dir)));
+            #[cfg(not(unix))]
+            prefix.push_str(&format!(
+                "if command -v cygpath >/dev/null 2>&1; then export PATH=\"$(cygpath -u {}):$PATH\"; fi\n",
+                sh_quote(&dir)
+            ));
+        }
+    }
+    if prefix.is_empty() {
+        return command.to_owned();
+    }
+    prefix.push_str(command);
+    prefix
+}
+
+/// Append a trailing newline to non-empty CLI text output so shell pipes
+/// (`wc -l`, `grep`, `while read`) see proper POSIX lines.
+fn ensure_trailing_newline(mut text: String) -> String {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+/// Unwrap a `Node` result for the CLI: surface `is_error` outputs as model
+/// errors and drop any side-effect markers (`card.use`, `deck.use`, …).
+fn cli_text(out: ToolOutput) -> ToolResult<String> {
+    if out.is_error {
+        return Err(ToolError::model(out.content.text));
+    }
+    Ok(ensure_trailing_newline(out.content.text))
 }
 
 /// The canonical display form of a real-workspace path.
@@ -1434,5 +1496,101 @@ impl WorkspacePlugin {
         };
         let (node, at) = self.route(&abs, state, cx).map_err(|_| bad_scope())?;
         node.search(&at, &args.query, limit).await
+    }
+
+    /// Uncapped, side-effect-free `read` for the local `rumu read` CLI.
+    /// Returns raw file bytes for whole real-workspace files and UTF-8 text
+    /// (with a trailing newline when non-empty) for `@rumu` paths and sliced
+    /// text reads.
+    pub async fn cli_read(
+        &self,
+        path: &str,
+        offset: Option<u64>,
+        limit: Option<u64>,
+        cx: &Cx,
+    ) -> ToolResult<Vec<u8>> {
+        let state = cx.state()?;
+        let (path, offset, limit) = apply_anchor(path, offset, limit)?;
+        match target_of(&state, &path)? {
+            Target::Real { ws, abs } => {
+                let backend = self.backend_for(&ws);
+                let bytes = backend
+                    .read_bytes(&abs)
+                    .await
+                    .map_err(|e| backend_err("read", Some(display(&ws, &abs)), e))?;
+                if offset.is_none() && limit.is_none() {
+                    Ok(bytes)
+                } else {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    let sliced = slice_lines(text, offset, limit).map_err(ToolError::model)?;
+                    Ok(ensure_trailing_newline(sliced).into_bytes())
+                }
+            }
+            Target::Rumu { abs } => {
+                let (node, mut at) = self.route(&abs, &state, cx)?;
+                at.uncapped = true;
+                let out = node.read(&at, offset, limit).await?;
+                Ok(cli_text(out)?.into_bytes())
+            }
+        }
+    }
+
+    /// Uncapped, side-effect-free `list` for the local `rumu list` CLI.
+    pub async fn cli_list(&self, path: Option<&str>, cx: &Cx) -> ToolResult<String> {
+        let state = cx.state()?;
+        match target_of(&state, path.unwrap_or(""))? {
+            Target::Real { ws, abs } => {
+                let backend = self.backend_for(&ws);
+                let entries = backend.list_dir(&abs).await.map_err(|e| {
+                    let hint = path
+                        .and_then(colon_form)
+                        .map(|fixed| format!("; did you mean `{fixed}`?"))
+                        .unwrap_or_default();
+                    backend_err("list", Some(display(&ws, &abs)), format!("{e}{hint}"))
+                })?;
+                let lines: Vec<String> = entries
+                    .into_iter()
+                    .map(|(n, dir)| if dir { format!("{n}/") } else { n })
+                    .collect();
+                let body = if lines.is_empty() {
+                    "(empty)".to_owned()
+                } else {
+                    lines.join("\n")
+                };
+                Ok(ensure_trailing_newline(body))
+            }
+            Target::Rumu { abs } => {
+                let (node, mut at) = self.route(&abs, &state, cx)?;
+                at.uncapped = true;
+                cli_text(node.listing(&at).await?)
+            }
+        }
+    }
+
+    /// Side-effect-free `search` for the local `rumu search` CLI.
+    pub async fn cli_search(
+        &self,
+        query: &str,
+        scope: Option<&str>,
+        limit: Option<usize>,
+        cx: &Cx,
+    ) -> ToolResult<String> {
+        let state = cx.state()?;
+        let limit = limit.map(|l| l.max(1));
+        let scope = scope.unwrap_or("");
+        let abs: Utf8TypedPathBuf = if scope.is_empty() {
+            Utf8TypedPathBuf::from_unix("/cards")
+        } else {
+            match rumu_core::resolve_state(&state, scope) {
+                Ok(addr) if addr.ws == RUMU_WORKSPACE => addr.abs,
+                _ => return Err(bad_scope()),
+            }
+        };
+        let Utf8TypedPathBuf::Unix(abs) = abs else {
+            return Err(bad_scope());
+        };
+        let (node, mut at) = self.route(&abs, &state, cx).map_err(|_| bad_scope())?;
+        at.uncapped = true;
+        cli_text(node.search(&at, query, limit).await?)
     }
 }

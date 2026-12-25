@@ -41,7 +41,7 @@ impl Node for CardsDir {
     }
 
     async fn list(&self, at: &At<'_>) -> Out {
-        at.p.card_list("", at.cx).await
+        at.p.card_list("", at.uncapped, at.cx).await
     }
 
     fn holds_files(&self) -> bool {
@@ -94,7 +94,7 @@ impl Node for Card {
             Some((path, _)) => Err(ToolError::model(format!(
                 "`list @rumu:/cards/{path}@` lists a card's versions; `read` one"
             ))),
-            None => at.p.card_list(at.param("path"), at.cx).await,
+            None => at.p.card_list(at.param("path"), at.uncapped, at.cx).await,
         }
     }
 
@@ -102,7 +102,10 @@ impl Node for Card {
         match Self::version(at) {
             Some((path, "")) => history::list_versions(at, path),
             Some((path, rev)) => history::read_version(at, path, rev, offset, limit),
-            None => at.p.card_read(Self::path(at), offset, limit, at.cx).await,
+            None => {
+                at.p.card_read(Self::path(at), offset, limit, at.uncapped, at.cx)
+                    .await
+            }
         }
     }
 
@@ -209,14 +212,15 @@ impl WorkspacePlugin {
         public: &str,
         offset: Option<u64>,
         limit: Option<u64>,
+        uncapped: bool,
         cx: &Cx,
     ) -> ToolResult<ToolOutput> {
         let cards = self.cards(cx)?;
         let read_dir = || -> ToolResult<Option<ToolOutput>> {
-            let cap = if offset.is_none() && limit.is_none() {
-                super::tools::LIST_LIMIT
-            } else {
+            let cap = if uncapped || offset.is_some() || limit.is_some() {
                 usize::MAX
+            } else {
+                super::tools::LIST_LIMIT
             };
             let Some(out) = rumu_cards::list_dir(&cards, public, cap)? else {
                 return Ok(None);
@@ -284,6 +288,15 @@ impl WorkspacePlugin {
         });
         match slice_lines(view, offset, limit) {
             Ok(text) => {
+                let text = match link_header {
+                    Some(h) => format!("{h}{text}"),
+                    None => text,
+                };
+                if uncapped {
+                    // CLI reads do not count as a model read for CAS or usage:
+                    // the model may only have seen a grep slice of the card.
+                    return Ok(ToolOutput::ok(text));
+                }
                 // A successful model read is use; a read through a link counts
                 // for the target (`existing` already holds its deck and path).
                 if let Some(deck) = self.decks().get(&existing.deck)
@@ -296,10 +309,6 @@ impl WorkspacePlugin {
                         rumu_core::now(),
                     );
                 }
-                let text = match link_header {
-                    Some(h) => format!("{h}{text}"),
-                    None => text,
-                };
                 Ok(ToolOutput::ok(text).with_data(&header).with_effect(effect))
             }
             Err(e) => Err(ToolError::model(e)),
@@ -309,7 +318,12 @@ impl WorkspacePlugin {
     /// The `list @rumu:/cards[/<prefix>]` output. At the root it names the
     /// mount points; below one it lists its cards (`read` with `offset` /
     /// `limit` pages them all).
-    pub(super) async fn card_list(&self, prefix: &str, cx: &Cx) -> ToolResult<ToolOutput> {
+    pub(super) async fn card_list(
+        &self,
+        prefix: &str,
+        uncapped: bool,
+        cx: &Cx,
+    ) -> ToolResult<ToolOutput> {
         let cards = self.cards(cx)?;
         if cards.is_empty() {
             return Ok(
@@ -317,7 +331,12 @@ impl WorkspacePlugin {
                     .into(),
             );
         }
-        rumu_cards::list_text(&cards, prefix, super::tools::LIST_LIMIT)
+        let cap = if uncapped {
+            usize::MAX
+        } else {
+            super::tools::LIST_LIMIT
+        };
+        rumu_cards::list_text(&cards, prefix, cap)
     }
 
     /// Write (or move, with `from`) a card's editable view. Overwriting an

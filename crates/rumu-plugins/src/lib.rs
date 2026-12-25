@@ -44,8 +44,9 @@ pub use memory::MemoryPlugin;
 pub use skills::{SKILLS_DIR, Skills, SkillsPlugin};
 pub use stdio::{StdioError, StdioPlugin};
 pub use workspace::{
-    BackendError, RevertAction, RevertFile, RevertPlan, WorkspacePlugin, read_file, revert_files,
-    revert_note, revert_plan, save_page, snapshot_file,
+    BackendError, CLI_BRANCH_ENV, CLI_TOKEN_ENV, CLI_URL_ENV, CliEnv, RevertAction, RevertFile,
+    RevertPlan, WorkspacePlugin, read_file, revert_files, revert_note, revert_plan, save_page,
+    snapshot_file,
 };
 pub use workspaces::{
     PROJECTS_FILE, Project, WORKSPACES_FILE, WorkspaceInput, check_ad_hoc, cwd_workspace_name,
@@ -60,6 +61,7 @@ pub(crate) mod testutil;
 /// `settings.yaml`, which come and go (see [`ExternalPlugins`]).
 pub struct PluginSet {
     builtins: Vec<Arc<dyn Plugin>>,
+    workspace: Arc<WorkspacePlugin>,
     /// The kernel's own tools, for the `code` plugin's API stub.
     builtin_tools: Vec<rumu_core::ToolSpec>,
     pub external: Arc<ExternalPlugins>,
@@ -78,23 +80,30 @@ impl PluginSet {
         builtin_tools: &[rumu_core::ToolSpec],
     ) -> Self {
         let external = ExternalPlugins::new(home);
+        let workspace = Arc::new(
+            WorkspacePlugin::new(home, decks.clone(), workspaces)
+                .with_mcp(mcp.clone())
+                .with_skills(skills.clone())
+                .with_external(external.clone()),
+        );
         let builtins: Vec<Arc<dyn Plugin>> = vec![
             Arc::new(MemoryPlugin::new(decks.clone())),
-            Arc::new(
-                WorkspacePlugin::new(home, decks.clone(), workspaces)
-                    .with_mcp(mcp.clone())
-                    .with_skills(skills.clone())
-                    .with_external(external.clone()),
-            ),
+            workspace.clone(),
             Arc::new(AskPlugin::new(decks.clone())),
             Arc::new(McpPlugin::new(mcp, decks.clone())),
             Arc::new(SkillsPlugin::new(skills, decks)),
         ];
         Self {
             builtins,
+            workspace,
             builtin_tools: builtin_tools.to_vec(),
             external,
         }
+    }
+
+    /// The built-in workspace plugin (shared with the kernel).
+    pub fn workspace(&self) -> Arc<WorkspacePlugin> {
+        self.workspace.clone()
     }
 
     /// The plugins to hand the kernel now: the built-in ones, the running
