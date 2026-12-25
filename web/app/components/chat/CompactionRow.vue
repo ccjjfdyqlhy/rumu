@@ -7,8 +7,8 @@
 // will land: coral pulses run along both rules into the middle, the label
 // saying how big the view was, how much of the summary is written, and how
 // long it has taken. A line that has
-// just been written takes over from it with the pulse let go outwards and
-// the size counting down to the one after.
+// just been written takes over from it with the pulse let go outwards. The
+// sizes are shown as they are: no counting from one down to the other.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { t } from '../../i18n'
 import { compactionOf } from '../../lib/store'
@@ -22,7 +22,6 @@ const props = defineProps<{ node?: Node; live?: { since: number; before: number;
 
 /** A line written this recently is the one the live line just became. */
 const FRESH_MS = 4000
-const COUNT_MS = 900
 
 const open = ref(false)
 const data = computed(() => (props.node ? compactionOf(props.node) : null))
@@ -39,32 +38,13 @@ const summary = computed(() => {
 })
 
 const fresh = !!props.node && Date.now() - props.node.at < FRESH_MS
-/** The size after, as shown: counting down from the size before when fresh. */
-const after = ref(fresh ? (data.value?.before ?? 0) : (data.value?.after ?? 0))
 const now = ref(Date.now())
-let frame = 0
 let timer: ReturnType<typeof setInterval> | undefined
 
 onMounted(() => {
   if (props.live) timer = setInterval(() => (now.value = Date.now()), 1000)
-  const d = data.value
-  if (!fresh || !d || matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    after.value = d?.after ?? 0
-    return
-  }
-  const start = performance.now()
-  const step = (at: number): void => {
-    const k = Math.min(1, (at - start) / COUNT_MS)
-    const ease = 1 - (1 - k) ** 3
-    after.value = Math.round(d.before + (d.after - d.before) * ease)
-    if (k < 1) frame = requestAnimationFrame(step)
-  }
-  frame = requestAnimationFrame(step)
 })
-onBeforeUnmount(() => {
-  cancelAnimationFrame(frame)
-  clearInterval(timer)
-})
+onBeforeUnmount(() => clearInterval(timer))
 
 const liveLabel = computed(() => {
   const l = props.live!
@@ -101,7 +81,7 @@ const liveLabel = computed(() => {
         {{
           t('chat.compaction.line', {
             before: tokens.format(data?.before ?? 0),
-            after: tokens.format(after),
+            after: tokens.format(data?.after ?? 0),
           })
         }}
         <Icon
