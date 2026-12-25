@@ -28,8 +28,8 @@ defineProps<{ modal?: boolean }>()
 const SECTIONS = [
   { key: 'appearance', icon: 'palette' },
   { key: 'notify', icon: 'bell' },
-  { key: 'defaults', icon: 'model' },
-  { key: 'providers', icon: 'link' },
+  { key: 'models', icon: 'model' },
+  { key: 'sessions', icon: 'chat' },
   { key: 'mcp', icon: 'mcp' },
   { key: 'skills', icon: 'note' },
   { key: 'plugins', icon: 'plugin' },
@@ -140,8 +140,8 @@ watch(connected, (up) => up && void refreshSettings(), { immediate: true })
 
     <AppearanceSettings v-if="section === 'appearance'" />
     <NotifySettings v-else-if="section === 'notify'" />
-    <DefaultsSettings v-else-if="section === 'defaults'" />
-    <ProvidersSettings v-else-if="section === 'providers'" />
+    <ProvidersSettings v-else-if="section === 'models'" />
+    <DefaultsSettings v-else-if="section === 'sessions'" />
     <McpSettings v-else-if="section === 'mcp'" />
     <SkillsSettings v-else-if="section === 'skills'" />
     <PluginsSettings v-else-if="section === 'plugins'" />

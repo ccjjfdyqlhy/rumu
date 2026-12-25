@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// Where session titles come from (the first or the latest prompt, or a
-// model's summary, its model then picked below), and the model that writes
-// compaction summaries. Changes are a draft until Apply saves them.
+// Session & memory settings: where session titles come from (the first or
+// the latest prompt, or a model's summary, its model then picked below),
+// the model that writes compaction summaries, and the model that picks
+// cards for memory recall. Changes are a draft until Apply saves them.
 import { computed, ref } from 'vue'
 import { t } from '../../i18n'
 import { editSettings, models } from '../../lib/state/models'

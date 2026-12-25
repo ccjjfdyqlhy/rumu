@@ -91,7 +91,7 @@ function stepEffort(delta: -1 | 1, wrap = false): void {
 
 function configure(close: () => void): void {
   close()
-  openPage('settings', 'providers')
+  openPage('settings', 'models')
 }
 
 function onGlobalKey(e: KeyboardEvent): void {

@@ -40,13 +40,13 @@ export function toggleSidebar(): void {
 /** Settings, at adding a provider. */
 export function addProvider(): void {
   layout.addingProvider = true
-  openPage('settings', 'providers')
+  openPage('settings', 'models')
 }
 
 /** Settings, at a model's provider, searched for the model. */
 export function showModel(ref: string): void {
   layout.showingModel = ref
-  openPage('settings', 'providers')
+  openPage('settings', 'models')
 }
 
 /** An item of the projects or assistants page is open as a dialog. */

@@ -56,8 +56,7 @@ const STEP = 100
 const providers = computed(() => models.settings?.providers ?? [])
 const presets = computed(() => models.settings?.presets ?? [])
 
-/** The open provider's id; `''` adds one. The built-in one opens its
- *  aliases. */
+/** The open provider's id; `''` adds one. */
 const editing = ref<string | null>(null)
 /** Adding: pick a preset or a custom endpoint first. */
 const picking = ref(false)
@@ -85,8 +84,7 @@ const pendingDelete = ref(false)
 watchEffect(() => (layout.settingsBusy = busy.value))
 onBeforeUnmount(() => (layout.settingsBusy = false))
 
-const aliasesShown = computed(() => editing.value === ALIAS_PROVIDER)
-const formShown = computed(() => editing.value !== null && !picking.value && !aliasesShown.value)
+const formShown = computed(() => editing.value !== null && !picking.value)
 
 function blank(): Form {
   return {
@@ -138,12 +136,6 @@ function open(p: ProviderInfo): void {
   fill(p)
 }
 
-function openAliases(): void {
-  pendingDelete.value = false
-  picking.value = false
-  editing.value = ALIAS_PROVIDER
-}
-
 function startAdd(): void {
   pendingDelete.value = false
   editing.value = ''
@@ -157,19 +149,17 @@ watch(presetInput, (el) => el?.focus())
 
 // The page, as crumbs after Settings in the page header.
 watchEffect(() => {
-  const root = { label: t('settings.providers'), go: () => (editing.value = null) }
+  const root = { label: t('settings.models'), go: () => (editing.value = null) }
   const adding = { label: t('settings.addProvider'), go: () => (picking.value = true) }
   const preset = presets.value.find((p) => p.id === form.preset)
   layout.settingsTrail =
     editing.value === null
       ? []
-      : aliasesShown.value
-        ? [root, { label: t('settings.aliases') }]
-        : picking.value
-          ? [root, { label: adding.label }]
-          : isNew.value
-            ? [root, adding, { label: preset?.name ?? t('settings.customProvider') }]
-            : [root, { label: saved.value?.name ?? editing.value }]
+      : picking.value
+        ? [root, { label: adding.label }]
+        : isNew.value
+          ? [root, adding, { label: preset?.name ?? t('settings.customProvider') }]
+          : [root, { label: saved.value?.name ?? editing.value }]
 })
 onBeforeUnmount(() => (layout.settingsTrail = []))
 
@@ -467,7 +457,11 @@ watch(
     if (!ref) return
     layout.showingModel = null
     const slash = ref.indexOf('/')
-    if (ref.slice(0, slash) === ALIAS_PROVIDER) return openAliases()
+    if (ref.slice(0, slash) === ALIAS_PROVIDER) {
+      picking.value = false
+      editing.value = null
+      return
+    }
     const p = providers.value.find((x) => x.id === ref.slice(0, slash))
     if (!p) return
     open(p)
@@ -490,52 +484,49 @@ async function refreshModels(): Promise<void> {
     <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pt-5 pb-6 sm:px-6">
       <Transition v-bind="SWAP" mode="out-in">
         <!-- the list -->
-        <div v-if="editing === null" class="flex flex-col gap-2">
-          <button
-            type="button"
-            class="flex items-center gap-3 rounded-card border border-line-soft bg-surface px-3 py-2.5 text-left transition-colors hover:bg-surface-2"
-            @click="openAliases"
-          >
-            <span class="font-semibold text-ink">{{ t('settings.aliases') }}</span>
-            <span class="ml-auto text-meta text-ink-3">{{
-              t('settings.modelCount', { n: models.settings?.aliases.length ?? 0 })
-            }}</span>
-            <Icon name="chevron" :size="12" class="text-ink-3" />
-          </button>
-          <button
-            v-for="p in providers"
-            :key="p.id"
-            type="button"
-            class="flex items-center gap-3 rounded-card border border-line-soft bg-surface px-3 py-2.5 text-left transition-colors hover:bg-surface-2"
-            @click="open(p)"
-          >
-            <span class="font-semibold text-ink">{{ p.name }}</span>
-            <span class="flex flex-wrap gap-1">
-              <span
-                v-for="protocol in protocolsOf(p.endpoints)"
-                :key="protocol"
-                class="rounded-xs border border-line px-1 text-micro text-ink-3"
-                >{{ PROTOCOL_LABELS[protocol] }}</span
-              >
-            </span>
-            <span class="ml-auto text-meta text-ink-3">{{
-              t('settings.modelCount', { n: p.models.length })
-            }}</span>
-            <Icon
-              v-if="!p.has_api_key"
-              name="blocked"
-              :size="13"
-              class="text-danger"
-              :title="t('settings.noKey')"
-            />
-            <Icon name="chevron" :size="12" class="text-ink-3" />
-          </button>
-          <div class="flex items-center gap-2 pt-1">
-            <button type="button" class="btn" @click="startAdd">
-              <Icon name="plus" :size="13" />
-              {{ t('settings.addProvider') }}
+        <div v-if="editing === null" class="flex flex-col gap-7">
+          <section class="flex flex-col gap-2">
+            <h3 class="field-label px-1">{{ t('settings.providers') }}</h3>
+            <button
+              v-for="p in providers"
+              :key="p.id"
+              type="button"
+              class="flex items-center gap-3 rounded-card border border-line-soft bg-surface px-3 py-2.5 text-left transition-colors hover:bg-surface-2"
+              @click="open(p)"
+            >
+              <span class="font-semibold text-ink">{{ p.name }}</span>
+              <span class="flex flex-wrap gap-1">
+                <span
+                  v-for="protocol in protocolsOf(p.endpoints)"
+                  :key="protocol"
+                  class="rounded-xs border border-line px-1 text-micro text-ink-3"
+                  >{{ PROTOCOL_LABELS[protocol] }}</span
+                >
+              </span>
+              <span class="ml-auto text-meta text-ink-3">{{
+                t('settings.modelCount', { n: p.models.length })
+              }}</span>
+              <Icon
+                v-if="!p.has_api_key"
+                name="blocked"
+                :size="13"
+                class="text-danger"
+                :title="t('settings.noKey')"
+              />
+              <Icon name="chevron" :size="12" class="text-ink-3" />
             </button>
-          </div>
+            <div class="flex items-center gap-2 pt-1">
+              <button type="button" class="btn" @click="startAdd">
+                <Icon name="plus" :size="13" />
+                {{ t('settings.addProvider') }}
+              </button>
+            </div>
+          </section>
+
+          <section v-if="providers.length || models.settings?.aliases.length" class="flex flex-col gap-2">
+            <h3 class="field-label px-1">{{ t('settings.aliases') }}</h3>
+            <ModelAliases />
+          </section>
         </div>
 
         <!-- adding: pick a preset or a custom endpoint -->
@@ -590,8 +581,6 @@ async function refreshModels(): Promise<void> {
             {{ t('settings.customProvider') }}
           </button>
         </div>
-
-        <ModelAliases v-else-if="aliasesShown" />
 
         <!-- the provider's form -->
         <form v-else-if="formShown" class="flex flex-col gap-5" @submit.prevent="save">

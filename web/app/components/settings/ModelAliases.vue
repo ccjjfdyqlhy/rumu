@@ -8,7 +8,6 @@ import { editSettings, models, nearestEffort } from '../../lib/state/models'
 import type { Effort } from '../../lib/generated/Effort'
 import type { ModelInfo } from '../../lib/generated/ModelInfo'
 import Icon from '../ui/Icon.vue'
-import NoProviders from './NoProviders.vue'
 import ModelField from './ModelField.vue'
 
 const aliases = computed(() => models.settings?.aliases ?? [])
@@ -54,8 +53,7 @@ async function add(): Promise<void> {
 </script>
 
 <template>
-  <NoProviders v-if="models.settings && !models.settings.providers.length" />
-  <section v-else class="flex flex-col gap-2">
+  <div class="flex flex-col gap-2">
     <div
       v-for="m in aliases"
       :key="m.ref"
@@ -109,7 +107,11 @@ async function add(): Promise<void> {
       </button>
     </div>
 
-    <form class="flex flex-wrap items-center gap-2 pt-1" @submit.prevent="add">
+    <form
+      v-if="models.settings?.providers.length"
+      class="flex flex-wrap items-center gap-2 pt-1"
+      @submit.prevent="add"
+    >
       <input
         v-model="draft.name"
         type="text"
@@ -126,5 +128,5 @@ async function add(): Promise<void> {
         {{ t('settings.addAlias') }}
       </button>
     </form>
-  </section>
+  </div>
 </template>
