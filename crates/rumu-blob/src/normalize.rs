@@ -77,10 +77,17 @@ pub(crate) fn normalize(bytes: &[u8]) -> Result<Normalized> {
     })
 }
 
-/// The JPEG the model sees of a stored image.
-pub(crate) fn for_model(stored: &[u8]) -> Result<Normalized> {
-    let format = accepted_format(stored).ok_or(Error::Unsupported)?;
-    let mut img = decode(stored, format)?;
+/// The JPEG the model sees of an image: scaled to [`MODEL_MAX_EDGE`] and
+/// [`MODEL_MAX_PIXELS`], alpha flattened onto white, encoded as JPEG.
+pub(crate) fn for_model(bytes: &[u8]) -> Result<Normalized> {
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(Error::TooLarge {
+            size: bytes.len(),
+            limit: MAX_INPUT_BYTES,
+        });
+    }
+    let format = accepted_format(bytes).ok_or(Error::Unsupported)?;
+    let mut img = decode(bytes, format)?;
     let (w, h) = (f64::from(img.width()), f64::from(img.height()));
     let scale =
         (f64::from(MODEL_MAX_EDGE) / w.max(h)).min((f64::from(MODEL_MAX_PIXELS) / (w * h)).sqrt());

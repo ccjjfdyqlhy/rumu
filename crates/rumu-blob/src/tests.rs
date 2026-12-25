@@ -185,6 +185,40 @@ fn model_copy_is_the_blob_when_small_else_a_scaled_jpeg() {
 }
 
 #[test]
+fn model_image_ingest_stores_only_the_model_copy() {
+    let dir = temp_dir("model_ingest");
+    let blobs = Blobs::open(&dir).unwrap();
+    let mut seed = 1u32;
+    let noise = RgbaImage::from_fn(1800, 1000, |_, _| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [a, b, c, d] = seed.to_le_bytes();
+        Rgba([a, b, c, d])
+    });
+    let a = blobs
+        .ingest_model_image(
+            &encoded(DynamicImage::ImageRgba8(noise), ImageFormat::Png),
+            Some("big.png".into()),
+        )
+        .unwrap();
+    assert_eq!(a.mime, "image/jpeg");
+    assert_eq!((a.width, a.height), (1438, 799));
+    assert!(a.size > MODEL_PASSTHROUGH_BYTES);
+    // `for_model` returns the stored blob directly without deriving a second copy.
+    let (mime, bytes) = blobs.for_model(&a).unwrap();
+    assert_eq!(mime, "image/jpeg");
+    assert_eq!(bytes, blobs.get(&a.hash).unwrap());
+    assert!(!dir.join("model").join(&a.hash).exists());
+
+    // Input size limit still applies.
+    let too_big = vec![0u8; MAX_INPUT_BYTES + 1];
+    assert!(matches!(
+        blobs.ingest_model_image(&too_big, None),
+        Err(Error::TooLarge { .. })
+    ));
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn hashes_are_validated() {
     let dir = temp_dir("hash");
     let blobs = Blobs::open(&dir).unwrap();

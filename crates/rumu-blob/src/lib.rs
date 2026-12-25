@@ -60,11 +60,29 @@ impl Blobs {
         })
     }
 
-    /// Normalize an uploaded or tool-read image (PNG/JPEG/GIF/WebP in;
-    /// orientation applied, long edge ≤ [`MAX_EDGE`]) and store the result.
-    /// CPU-bound: call it off the async executor.
+    /// Normalize an uploaded image (PNG/JPEG/GIF/WebP in; orientation applied,
+    /// long edge ≤ [`MAX_EDGE`]) and store the result. CPU-bound: call it off
+    /// the async executor.
     pub fn ingest_image(&self, bytes: &[u8], name: Option<String>) -> Result<Attachment> {
         let image = normalize::normalize(bytes)?;
+        let hash = self.put(&image.bytes)?;
+        Ok(Attachment {
+            kind: rumu_core::AttachmentKind::Image,
+            hash,
+            mime: image.mime.to_owned(),
+            name,
+            width: image.width,
+            height: image.height,
+            size: image.bytes.len() as u64,
+        })
+    }
+
+    /// Normalize an image straight into its model-sized JPEG copy
+    /// (orientation applied, scaled to [`MODEL_MAX_EDGE`] / [`MODEL_MAX_PIXELS`])
+    /// and store only that — for tool-read images whose original file already
+    /// lives in the workspace. CPU-bound: call it off the async executor.
+    pub fn ingest_model_image(&self, bytes: &[u8], name: Option<String>) -> Result<Attachment> {
+        let image = normalize::for_model(bytes)?;
         let hash = self.put(&image.bytes)?;
         Ok(Attachment {
             kind: rumu_core::AttachmentKind::Image,
@@ -120,13 +138,20 @@ impl Blobs {
     }
 
     /// What the model is sent for the stored image `a`: MIME type and
-    /// bytes. An image goes as it is when it is small; any other becomes a
-    /// JPEG scaled to [`MODEL_MAX_EDGE`] / [`MODEL_MAX_PIXELS`], derived on
-    /// first use and kept in `model/<hash>`. CPU-bound on first use.
+    /// bytes. An image goes as it is when it is small or already a JPEG
+    /// within [`MODEL_MAX_EDGE`] / [`MODEL_MAX_PIXELS`] (such as one stored
+    /// via [`Self::ingest_model_image`]); any other becomes a scaled JPEG,
+    /// derived on first use and kept in `model/<hash>`. CPU-bound on first
+    /// use.
     pub fn for_model(&self, a: &Attachment) -> Result<(String, Vec<u8>)> {
         let path = self.path(&a.hash)?;
         let small = fs::metadata(&path).is_ok_and(|m| m.len() <= MODEL_PASSTHROUGH_BYTES);
-        if small {
+        let already_model = a.mime == "image/jpeg"
+            && a.width > 0
+            && a.height > 0
+            && a.width.max(a.height) <= MODEL_MAX_EDGE
+            && u64::from(a.width) * u64::from(a.height) <= u64::from(MODEL_MAX_PIXELS);
+        if small || already_model {
             return Ok((a.mime.clone(), self.get(&a.hash)?));
         }
         let dir = self.dir.join("model");

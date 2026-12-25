@@ -146,11 +146,13 @@ tools. `list @rumu:/workspaces` lists this branch's workspaces; `invoke` `worksp
 (`args: { path, ssh? }`) switches to any local or ssh directory \
 without creating a project, and `workspace.use` on `@rumu:/workspaces/<name>` switches among \
 named workspaces. Read-only workspaces refuse writes and bash.\n\n\
-`@scratch` is this session's throwaway workspace on this machine, shared with its branches and \
-sub-agents and deleted with the session. Use it for scripts, downloads, clones and generated \
-files; what should outlive the session belongs in a card or a project workspace. Its \
-`.inbox/` is written by rumu (attachments, events): read it, don't change it. In `bash` on this \
-machine, its directory is `$RUMU_SCRATCH_DIR`.\n\n\
+`@scratch` is this session's workspace on this machine, shared with its branches and \
+sub-agents and deleted with the session. Use it for scripts, notes, reports and generated \
+outputs of this session; put large disposable artifacts (clones, downloads, unpacked archives, \
+build/dependency caches, bulk intermediate renders) in `/tmp` (or the OS temp directory) \
+instead so `@scratch` does not bloat; what should outlive the session belongs in a card or a \
+project workspace. Its `.inbox/` is written by rumu (attachments, events): read it, don't \
+change it. In `bash` on this machine, its directory is `$RUMU_SCRATCH_DIR`.\n\n\
 To give the user a page, document, diagram, code, image, audio or video to look at, or any file \
 to download, write it to a file (usually in \
 `@scratch`) and `show` it; `show` it again after a change for a new version. To put an image in \
@@ -794,10 +796,10 @@ impl WorkspacePlugin {
         }
     }
 
-    /// An image read: ingest the bytes (normalized once, off the async
-    /// executor) into the blob store and return the attachment, anchored
-    /// and nothing else. `offset`/`limit` slice text lines — an image has
-    /// none, so they are refused rather than silently ignored.
+    /// An image read: ingest only the model-sized JPEG copy (the workspace
+    /// already holds the original) and return the attachment, anchored and
+    /// nothing else. `offset`/`limit` slice text lines — an image has none,
+    /// so they are refused rather than silently ignored.
     async fn read_image(
         &self,
         ws: &Workspace,
@@ -816,10 +818,11 @@ impl WorkspacePlugin {
             .map_err(|e| backend_err("read", Some(display(ws, abs)), e))?;
         let file_name = abs.file_name().map(str::to_owned);
         let at = display(ws, abs);
-        let attachment = tokio::task::spawn_blocking(move || blobs.ingest_image(&bytes, file_name))
-            .await
-            .map_err(|e| ToolError::model(format!("reading image: {e}")))?
-            .map_err(|e| backend_err("read", Some(at.clone()), e))?;
+        let attachment =
+            tokio::task::spawn_blocking(move || blobs.ingest_model_image(&bytes, file_name))
+                .await
+                .map_err(|e| ToolError::model(format!("reading image: {e}")))?
+                .map_err(|e| backend_err("read", Some(at.clone()), e))?;
         // The call names the file already; text-only views render the
         // anchor as `[image: name W×H]`.
         Ok(ToolOutput::ok("[Image #1]").with_attachments([attachment]))

@@ -806,11 +806,35 @@ async fn image_read_ingests_and_attaches() {
     assert_eq!(out.content.attachments.len(), 1);
     let a = &out.content.attachments[0];
     assert_eq!((a.width, a.height), (40, 30));
-    assert_eq!(a.mime, "image/png");
+    assert_eq!(a.mime, "image/jpeg");
     assert_eq!(a.name.as_deref(), Some("demo.png"));
-    // The blob exists and the attachment describes it.
+    // The blob exists and the attachment describes it; no second model copy.
     let blob = std::fs::read(home.path().join("blobs").join(&a.hash)).unwrap();
     assert_eq!(blob.len() as u64, a.size);
+    assert!(!home.path().join("blobs/model").join(&a.hash).exists());
+
+    // Large images are stored directly at model resolution, not full resolution.
+    let mut big_png = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(2400, 1200, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 64])
+    }))
+    .write_to(
+        &mut std::io::Cursor::new(&mut big_png),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("img/big.png"), &big_png).unwrap();
+    let out = plugin
+        .call_tool("read", json!({ "path": "img/big.png" }), &cx)
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", out.content.text);
+    let big = &out.content.attachments[0];
+    assert_eq!(big.mime, "image/jpeg");
+    assert!(
+        big.width <= rumu_blob::MODEL_MAX_EDGE
+            && big.width * big.height <= rumu_blob::MODEL_MAX_PIXELS
+    );
 
     // `offset`/`limit` have no lines to slice and are refused.
     let out = plugin

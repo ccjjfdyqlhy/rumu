@@ -42,7 +42,9 @@ An assistant works in any project.
 - `@scratch` is the session's own directory at
   `RUMU_HOME/scratch/<session id>`, created on first use and removed with the
   session. Its branches and sub-agents share it. It is local only, never
-  synced or versioned: use it for throwaway files. Like `@rumu`, it is always
+  synced or versioned: use it for session-scoped scripts, notes and outputs
+  (large disposable files like clones, downloads or build caches belong in
+  `/tmp`). Like `@rumu`, it is always
   addressable, even when an `agent`'s `workspaces` narrows a sub-agent.
   `bash` on this machine gets its directory as `$RUMU_SCRATCH_DIR`, whichever
   workspace it runs in.
