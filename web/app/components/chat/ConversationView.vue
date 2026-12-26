@@ -288,7 +288,7 @@ function savePlace(session = state.sessionId, fromDebounce = false): void {
   const inner = innerEl.value
   // a place still to land is not overwritten by the scrolls on the way; a
   // closed tab's session opens at its end next time
-  if (view.sub || !session || !sc || !inner || pendingPlace.value?.session === session) return
+  if (view.sub || !session || !sc || !inner || !placed || pendingPlace.value?.session === session) return
   if (!tabs.ids.includes(session)) return
   const atEnd = !hasLater.value && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 90
   if (nearBottom.value || atEnd) {
@@ -320,13 +320,6 @@ onBeforeUnmount(() => {
   savePlace(shown)
 })
 
-/** This view opened at a remembered place: it fades in without rising. A
- *  transform on the column is a change Chromium's scroll anchoring holds
- *  against everything in it, until the next scroll — and nothing scrolls
- *  there before the earlier part lands above (it pushed the view down a
- *  whole stretch). An open at the end is pinned there instead. */
-const openedAtPlace = ref(false)
-
 /** The entry the open in progress lands on instead of the end, -1 for none
  *  (a linked message wins). */
 function placeIndex(): number {
@@ -356,6 +349,9 @@ let endSeq = 0
 /** The request a mounted scroller has taken up: each lands once, however
  *  many times it is asked for (the scroller mounting asks again). */
 let settled = 0
+/** The current view's initial scroll placement has landed in `settleEnd`
+ *  (before that, `scrollEl` still holds the previous view's offset). */
+let placed = false
 
 /**
  * Jump to the tail of a freshly opened view. The scroller may not exist yet
@@ -365,6 +361,7 @@ let settled = 0
  */
 function requestEndScroll(): void {
   const seq = ++endSeq
+  placed = false
   nearBottom.value = placeIndex() < 0
   void nextTick(() => settleEnd(seq))
 }
@@ -384,6 +381,7 @@ function settleEnd(seq: number): void {
     // a reload lands where it left off, held a frame on (the first layout
     // pass may still move it)
     if (landPlace(node)) {
+      placed = true
       requestAnimationFrame(() => {
         if (seq === endSeq && scrollEl.value === node) landPlace(node)
         pendingPlace.value = null
@@ -392,6 +390,7 @@ function settleEnd(seq: number): void {
     }
     // (a sub-agent's panel settling first leaves the chat's place alone)
     if (!view.sub) pendingPlace.value = null
+    placed = true
     quietUntil = performance.now() + 150
     node.scrollTop = endTop(node)
     scrolledHeight = node.scrollHeight
@@ -407,6 +406,8 @@ function settleEnd(seq: number): void {
         nearBottom.value = false
         return
       }
+      // If the user already scrolled up since the first frame, keep their place.
+      if (!nearBottom.value) return
       quietUntil = performance.now() + 150
       node.scrollTop = endTop(node)
       scrolledHeight = node.scrollHeight
@@ -634,6 +635,8 @@ function resetView(): void {
   vt.reset()
   vt.sync()
   sentPending = false
+  settlingUntil = 0
+  quietUntil = 0
   floor = 0
   lent = 0
   laidEnd = 0
@@ -655,11 +658,12 @@ watchEffect(() => {
   if (view.sub && view.branch.value) void ensureAgentNodes(view.branch.value)
 })
 
-// A session switch remounts the timeline column (keyed by session and branch
-// below): the sheet fades in as one and opens on its latest message. The end
-// scroll waits for the scroller if this view is still mounting (landing →
-// session), so a session always opens at the end. Another sub-agent in the
-// panel is the same: another conversation. A variant switch (the inline
+// A session switch remounts the scroller's wrapper (keyed by session and branch
+// below): the sheet rises in as one and opens on its latest message, with a
+// fresh scroller untouched by the previous session's scroll offset or flight.
+// The end scroll waits for the scroller if this view is still mounting
+// (landing → session), so a session always opens at the end. Another sub-agent
+// in the panel is the same: another conversation. A variant switch (the inline
 // switcher) only moves the head: the path before it stays mounted and the
 // swapped tail renders in place.
 // Back at the line's end from a stretch short of it (a prompt sent from
@@ -690,7 +694,6 @@ watch(
       // a prompt lands where a jump to it does (its scroll margin)
       const offset = want ? PROMPT_MARGIN : (innerEl.value?.offsetTop ?? 0)
       pendingPlace.value = { session, node: dataId(at.entry), offset }
-      openedAtPlace.value = true
     }
     resetView()
     requestEndScroll()
@@ -710,7 +713,6 @@ watch(
     if (shown && shown !== state.sessionId) savePlace(shown)
     shown = state.sessionId
     clearTimeout(placeTimer)
-    openedAtPlace.value = placeIndex() >= 0
     resetView()
     requestEndScroll()
   },
@@ -833,14 +835,16 @@ function jumpTo(i: number, smooth = true): void {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col">
+  <!-- view-in sits outside the scroller: a transform animation on the column
+       inside it suppresses Chromium's scroll anchoring across everything in
+       it, so an earlier stretch landing above while it runs (or before the
+       next scroll) drops the view by the whole stretch -->
+  <div
+    :key="`${state.sessionId ?? ''}:${view.branch.value ?? ''}`"
+    class="view-in flex min-h-0 flex-1 flex-col"
+  >
     <div ref="scrollEl" class="tl-scroll scroll-fade flex-1 overflow-y-auto pt-4 pb-2" @scroll="onScroll">
-      <div
-        :key="`${state.sessionId ?? ''}:${view.branch.value ?? ''}`"
-        ref="innerEl"
-        class="tl-col relative mx-auto flex flex-col gap-5"
-        :class="openedAtPlace ? 'enter-fade' : 'view-in'"
-      >
+      <div ref="innerEl" class="tl-col relative mx-auto flex flex-col gap-5">
         <template v-if="timeline.length">
           <!-- the main line goes back further: it loads as the view nears
                here. Never the scroll anchor (what lands below it must not
@@ -870,7 +874,6 @@ function jumpTo(i: number, smooth = true): void {
             v-for="({ entry, key }, i) in entries"
             :key="key"
             :ref="vt.wrapRef(key)"
-            v-enter="vt.enters(key) ? (entry.kind === 'user' ? 'enter-send' : 'enter-rise') : false"
             :data-node-id="dataId(entry)"
             :data-entry="i"
             class="min-w-0 scroll-mt-3"
@@ -878,8 +881,15 @@ function jumpTo(i: number, smooth = true): void {
             @click="vt.pin(key)"
             @focusin="vt.pin(key)"
           >
-            <!-- flow-root: the measured box holds its children's margins -->
-            <div v-if="vt.shown.value.has(key)" :ref="vt.bodyRef(key)" class="flow-root">
+            <!-- flow-root: the measured box holds its children's margins;
+                 v-enter sits here rather than on the wrapper so the scroll
+                 anchor candidate itself never carries a transform -->
+            <div
+              v-if="vt.shown.value.has(key)"
+              :ref="vt.bodyRef(key)"
+              v-enter="vt.enters(key) ? (entry.kind === 'user' ? 'enter-send' : 'enter-rise') : false"
+              class="flow-root"
+            >
               <UserRow v-if="entry.kind === 'user'" :node="entry.node" :context="entry.contextNodes" />
               <AssistantGroup
                 v-else-if="entry.kind === 'group'"

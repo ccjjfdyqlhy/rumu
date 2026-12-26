@@ -115,57 +115,64 @@ function countTurns(res: TurnCounts): void {
 }
 
 let earlier: Promise<void> | null = null
+let earlierBranch: BranchId | null = null
 let earlierAll = false
 
 /**
  * Load what comes before the loaded part of the main line: one step back,
  * or (`all`) the rest of it — for the views that read the whole path
  * (stats, trace, an artifact's versions, a card's uses, a linked message).
- * One request at a time; resolves once the asked-for part is in.
+ * One request at a time per branch; resolves once the asked-for part is in.
  */
 export async function loadEarlier(all = false): Promise<void> {
-  while (earlier) {
+  while (earlier && earlierBranch === state.mainBranch) {
     const running = earlier
     const covers = earlierAll || !all
     await running
-    if (covers) return
+    if (covers && earlierBranch === state.mainBranch) return
   }
   const branch = state.mainBranch
   const first = pathNodes.value[0]
   if (!branch || !first?.parent) return
   const session = state.sessionId
+  earlierBranch = branch
   earlierAll = all
-  earlier = rumu
+  const req = rumu
     .request<BranchWindowResult>('branch.window', { branch, before: first.id, limit: all ? undefined : TAIL })
     .then((res) => merge(session, res))
-    .catch((err: Error) => toast('error', t('errors.loadingBranch'), err.message))
-    .finally(() => {
-      earlier = null
+    .catch((err: Error) => {
+      if (state.sessionId === session) toast('error', t('errors.loadingBranch'), err.message)
     })
-  await earlier
+    .finally(() => {
+      if (earlier === req) earlier = null
+    })
+  earlier = req
+  await req
 }
 
 let later: Promise<void> | null = null
+let laterBranch: BranchId | null = null
 let laterAll = false
 
 /**
  * Load what comes after the loaded part of the main line, when that stops
  * short of the head (`state.lineEnd`): one step on, or (`all`) the rest
- * of it. One request at a time; resolves once the asked-for part is in.
+ * of it. One request at a time per branch; resolves once the asked-for part is in.
  */
 export async function loadLater(all = false): Promise<void> {
-  while (later) {
+  while (later && laterBranch === state.mainBranch) {
     const running = later
     const covers = laterAll || !all
     await running
-    if (covers) return
+    if (covers && laterBranch === state.mainBranch) return
   }
   const branch = state.mainBranch
   const after = state.lineEnd
   if (!branch || !after) return
   const session = state.sessionId
+  laterBranch = branch
   laterAll = all
-  later = rumu
+  const req = rumu
     .request<BranchWindowResult>('branch.window', { branch, after, limit: all ? undefined : TAIL })
     .then((res) => {
       if (state.sessionId !== session || state.lineEnd !== after) return
@@ -176,11 +183,14 @@ export async function loadLater(all = false): Promise<void> {
       const head = state.branches[branch]?.head
       if (!state.lineEnd && head && !state.nodes[head]) return loadHead(branch)
     })
-    .catch((err: Error) => toast('error', t('errors.loadingBranch'), err.message))
-    .finally(() => {
-      later = null
+    .catch((err: Error) => {
+      if (state.sessionId === session) toast('error', t('errors.loadingBranch'), err.message)
     })
-  await later
+    .finally(() => {
+      if (later === req) later = null
+    })
+  later = req
+  await req
 }
 
 /** The whole main line, loaded. */
