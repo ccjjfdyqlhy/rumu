@@ -186,7 +186,7 @@ pub(crate) fn build(
             _ => k,
         }
     };
-    let mut at_turn = |id: &NodeId| key(id).map(&turn_of);
+    let mut at_turn = |id: &NodeId| key(id).map(turn_of);
 
     let mut turns = Vec::new();
     for u in nodes

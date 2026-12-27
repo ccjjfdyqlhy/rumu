@@ -69,7 +69,7 @@ const MIN_PREFIX: usize = 4;
 pub(super) fn can_see(decks: &rumu_cards::Decks, state: &PathState, info: &SessionInfo) -> bool {
     let deck_visible =
         |id: &str| decks.get(id).is_none() || decks.visible(id, &state.assistant, &state.mounts);
-    info.project.as_deref().is_none_or(&deck_visible) && deck_visible(&info.assistant)
+    info.project.as_deref().is_none_or(deck_visible) && deck_visible(&info.assistant)
 }
 
 /// Sessions an unpaged `list /sessions` shows; `read` with `offset` /
