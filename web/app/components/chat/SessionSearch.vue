@@ -5,6 +5,7 @@
 // description) matches, the sessions whose title, project or assistant does, and below them the
 // ones whose messages do (the server's full-text index, a snippet each).
 // Picking a message hit opens its session at that message.
+import fuzzysort, { type Result as FuzzyResult } from 'fuzzysort'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '../../i18n'
 import { rumu } from '../../lib/api'
@@ -80,8 +81,67 @@ function assistantName(s: MachineSession): string {
   return namesOf(s.machine).assistants.find((a) => a.id === s.assistant)?.name ?? ''
 }
 
-/** What is typed, in words: a name matches when it has them all. */
+/** What is typed, in words: every word must match some field. */
 const words = computed(() => query.value.toLowerCase().split(/\s+/).filter(Boolean))
+
+interface MatchField {
+  text: string | undefined
+  /** Accept any fuzzy subsequence (short names: `expbp` → `expbenchplus`);
+   *  otherwise require a strong fuzzy match (initials / tight run) or a plain
+   *  substring so matches buried in long CJK titles/descriptions still hit
+   *  without pulling in scattered noise. */
+  loose: boolean
+  /** Higher beats lower (e.g. a name hit always ranks above a description hit). */
+  tier: number
+}
+
+interface Rank {
+  tier: number
+  score: number
+}
+
+function matchWord(word: string, text: string | undefined, loose: boolean): FuzzyResult | null {
+  if (!text) return null
+  const r = fuzzysort.single(word, text)
+  if (!r) return null
+  return loose || r.score >= 0.5 || text.toLowerCase().includes(word) ? r : null
+}
+
+function matchFields(terms: string[], fields: readonly MatchField[]): Rank | null {
+  let minTier = Infinity
+  let scoreSum = 0
+  for (const w of terms) {
+    let bestTier = -1
+    let bestScore = 0
+    for (const f of fields) {
+      const r = matchWord(w, f.text, f.loose)
+      if (!r) continue
+      if (f.tier > bestTier || (f.tier === bestTier && r.score > bestScore)) {
+        bestTier = f.tier
+        bestScore = r.score
+      }
+    }
+    if (bestTier < 0) return null
+    if (bestTier < minTier) minTier = bestTier
+    scoreSum += bestScore
+  }
+  return { tier: minTier, score: scoreSum / terms.length }
+}
+
+function rankTop<T>(
+  items: readonly T[],
+  terms: string[],
+  fieldsOf: (item: T) => readonly MatchField[],
+  limit: number,
+): T[] {
+  const hits: { item: T; rank: Rank }[] = []
+  for (const item of items) {
+    const rank = matchFields(terms, fieldsOf(item))
+    if (rank) hits.push({ item, rank })
+  }
+  hits.sort((a, b) => b.rank.tier - a.rank.tier || b.rank.score - a.rank.score)
+  return hits.slice(0, limit).map((h) => h.item)
+}
 
 const sections = computed<{ title: string; items: Item[] }[]>(() => {
   const q = query.value.trim()
@@ -100,23 +160,31 @@ const sections = computed<{ title: string; items: Item[] }[]>(() => {
       { title: t('chat.search.recent'), items: recent.map((s) => session(s)) },
     ].filter((sec) => sec.items.length)
   }
-  const has = (...xs: (string | undefined)[]) =>
-    words.value.every((w) => xs.some((x) => x?.toLowerCase().includes(w)))
-  const projects = reached.value
-    .flatMap((machine) =>
-      namesOf(machine)
-        .projects.filter((p) => has(p.name, p.description))
-        .map((p): Item => ({ kind: 'project', p, machine })),
-    )
-    .slice(0, 4)
-  const assistants = reached.value
-    .flatMap((machine) =>
-      namesOf(machine)
-        .assistants.filter((a) => has(a.name))
-        .map((a): Item => ({ kind: 'assistant', a, machine })),
-    )
-    .slice(0, 4)
-  const named = sessions.value.filter((s) => has(s.title, projectOf(s)?.name, assistantName(s))).slice(0, 8)
+  const projects: Item[] = rankTop(
+    reached.value.flatMap((machine) => namesOf(machine).projects.map((p) => ({ p, machine }))),
+    words.value,
+    ({ p }) => [
+      { text: p.name, loose: true, tier: 1 },
+      { text: p.description, loose: false, tier: 0 },
+    ],
+    4,
+  ).map(({ p, machine }) => ({ kind: 'project', p, machine }))
+  const assistants: Item[] = rankTop(
+    reached.value.flatMap((machine) => namesOf(machine).assistants.map((a) => ({ a, machine }))),
+    words.value,
+    ({ a }) => [{ text: a.name, loose: true, tier: 1 }],
+    4,
+  ).map(({ a, machine }) => ({ kind: 'assistant', a, machine }))
+  const named = rankTop(
+    sessions.value,
+    words.value,
+    (s) => [
+      { text: s.title, loose: false, tier: 1 },
+      { text: projectOf(s)?.name, loose: true, tier: 0 },
+      { text: assistantName(s), loose: true, tier: 0 },
+    ],
+    8,
+  )
   const shown = new Set(named.map((s) => s.id))
   const hits = found.value?.q === q ? found.value.hits : []
   const said = hits.flatMap((hit) => {
@@ -133,7 +201,31 @@ const sections = computed<{ title: string; items: Item[] }[]>(() => {
 
 const flat = computed(() => sections.value.flatMap((sec) => sec.items))
 
-/** The match in a title or snippet, in pieces to mark. */
+/** Fuzzy match highlights in a name, description or title, merging hits across words. */
+function markedFuzzy(text: string, terms: string[], loose: boolean): { text: string; hit: boolean }[] {
+  if (!terms.length || !text) return [{ text, hit: false }]
+  const hits = new Set<number>()
+  for (const w of terms) {
+    const r = matchWord(w, text, loose)
+    if (r) for (const idx of r.indexes) hits.add(idx)
+  }
+  if (!hits.size) return [{ text, hit: false }]
+  const out: { text: string; hit: boolean }[] = []
+  let start = 0
+  let cur = hits.has(0)
+  for (let i = 1; i < text.length; i++) {
+    const h = hits.has(i)
+    if (h !== cur) {
+      out.push({ text: text.slice(start, i), hit: cur })
+      start = i
+      cur = h
+    }
+  }
+  out.push({ text: text.slice(start), hit: cur })
+  return out
+}
+
+/** The match in a message snippet, in pieces to mark. */
 function marked(text: string, terms: string[]): { text: string; hit: boolean }[] {
   if (!terms.length) return [{ text, hit: false }]
   const out: { text: string; hit: boolean }[] = []
@@ -305,7 +397,11 @@ function indexOf(item: Item): number {
             />
             <span class="flex-none truncate">
               <template
-                v-for="(part, k) in marked(item.kind === 'project' ? item.p.name : item.a.name, words)"
+                v-for="(part, k) in markedFuzzy(
+                  item.kind === 'project' ? item.p.name : item.a.name,
+                  words,
+                  true,
+                )"
                 :key="k"
               >
                 <mark v-if="part.hit" class="rounded-[3px] bg-brand-soft text-brand-strong">{{
@@ -323,15 +419,24 @@ function indexOf(item: Item): number {
             <span
               v-if="item.kind === 'project' && item.p.description"
               class="min-w-0 flex-1 truncate text-meta text-ink-3"
-              >{{ item.p.description }}</span
             >
+              <template v-for="(part, k) in markedFuzzy(item.p.description, words, false)" :key="k">
+                <mark v-if="part.hit" class="rounded-[3px] bg-brand-soft text-brand-strong">{{
+                  part.text
+                }}</mark>
+                <template v-else>{{ part.text }}</template>
+              </template>
+            </span>
           </span>
           <span v-else class="flex w-full min-w-0 items-center gap-2">
             <span class="flex size-2 flex-none items-center justify-center">
               <SessionDot :session="item.s" />
             </span>
             <span class="min-w-0 flex-1 truncate">
-              <template v-for="(part, k) in marked(item.s.title || t('common.untitled'), words)" :key="k">
+              <template
+                v-for="(part, k) in markedFuzzy(item.s.title || t('common.untitled'), words, false)"
+                :key="k"
+              >
                 <mark v-if="part.hit" class="rounded-[3px] bg-brand-soft text-brand-strong">{{
                   part.text
                 }}</mark>
@@ -343,7 +448,14 @@ function indexOf(item: Item): number {
               class="inline-flex max-w-[10rem] flex-none items-center gap-1 text-micro text-ink-3"
             >
               <ProjectSeal :project="projectOf(item.s)!" :size="12" />
-              <span class="truncate">{{ projectOf(item.s)!.name }}</span>
+              <span class="truncate">
+                <template v-for="(part, k) in markedFuzzy(projectOf(item.s)!.name, words, true)" :key="k">
+                  <mark v-if="part.hit" class="rounded-[3px] bg-brand-soft text-brand-strong">{{
+                    part.text
+                  }}</mark>
+                  <template v-else>{{ part.text }}</template>
+                </template>
+              </span>
             </span>
           </span>
           <span
