@@ -385,6 +385,34 @@ impl Store {
         while self.drop_oldest(&mut st, None, Some(unused)) {}
     }
 
+    /// Ephemeral sessions that are idle (or failed) and have not been touched
+    /// for at least `unused`.
+    pub fn idle_ephemeral(&self, unused: Duration) -> Vec<SessionId> {
+        let st = self.lock();
+        st.sessions
+            .iter()
+            .filter_map(|(id, e)| match e {
+                Entry::Loaded(s)
+                    if s.info.ephemeral
+                        && matches!(
+                            st.status.get(id).copied().unwrap_or_default(),
+                            SessionStatus::Idle | SessionStatus::Failed
+                        )
+                        && s.used.elapsed() >= unused =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every session id known to the store, including unreadable ones (for
+    /// cleaning up orphaned scratch directories at boot).
+    pub fn known_session_ids(&self) -> HashSet<SessionId> {
+        self.lock().sessions.keys().cloned().collect()
+    }
+
     /// Drop the nodes of the least recently used idle session but `keep`, if
     /// nothing used them for `unused`. False when there is none.
     fn drop_oldest(
@@ -412,7 +440,11 @@ impl Store {
         let oldest = sessions
             .iter_mut()
             .filter_map(|(id, e)| match e {
-                Entry::Loaded(s) if s.nodes.is_some() && Some(id) != keep && !busy(id) => Some(s),
+                Entry::Loaded(s)
+                    if !s.info.ephemeral && s.nodes.is_some() && Some(id) != keep && !busy(id) =>
+                {
+                    Some(s)
+                }
                 _ => None,
             })
             .min_by_key(|s| s.used);
@@ -472,16 +504,23 @@ impl Store {
             status: SessionStatus::Idle,
             ..s.clone()
         };
-        let bytes = self.append(&s.id, &Record::Session(info.clone()))?;
+        let bytes = if info.ephemeral {
+            0
+        } else {
+            self.append(&s.id, &Record::Session(info.clone()))?
+        };
         let mut state = SessionState::new(info);
         state.bytes = bytes;
         st.loaded_bytes += bytes;
+        let ephemeral = state.info.ephemeral;
         st.sessions
             .insert(s.id.clone(), Entry::Loaded(Box::new(state)));
-        self.index.touch(&s.id, bytes);
-        if let Some(at) = s.seen_at {
-            st.seen.insert(s.id.clone(), at);
-            self.save_seen(&st.seen)?;
+        if !ephemeral {
+            self.index.touch(&s.id, bytes);
+            if let Some(at) = s.seen_at {
+                st.seen.insert(s.id.clone(), at);
+                self.save_seen(&st.seen)?;
+            }
         }
         Ok(())
     }
@@ -495,16 +534,17 @@ impl Store {
         })
     }
 
-    /// All sessions, most recently updated first. Unreadable sessions get a
-    /// stderr warning at open and stay out of the list.
+    /// All persisted sessions, most recently updated first. Unreadable sessions
+    /// get a stderr warning at open and stay out of the list; ephemeral
+    /// sessions are omitted too.
     pub fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
         let st = self.lock();
         let mut infos: Vec<SessionInfo> = st
             .sessions
             .values()
             .filter_map(|e| match e {
-                Entry::Loaded(s) => Some(st.info(s)),
-                Entry::Corrupt(_) => None,
+                Entry::Loaded(s) if !s.info.ephemeral => Some(st.info(s)),
+                _ => None,
             })
             .collect();
         infos.sort_by(|a, b| {
@@ -517,9 +557,10 @@ impl Store {
 
     pub fn update_session(&self, s: &SessionInfo) -> Result<()> {
         let mut st = self.lock();
-        if st.loaded(&s.id)?.is_none() {
+        let Some(entry) = st.loaded(&s.id)? else {
             return Ok(()); // a no-op on unknown sessions
-        }
+        };
+        let ephemeral = entry.info.ephemeral;
         let rec = Record::Meta {
             title: Some(s.title.clone()),
             title_by: Some(s.title_by),
@@ -527,20 +568,136 @@ impl Store {
             project: Some(s.project.clone()),
             updated_at: Some(s.updated_at),
         };
-        let bytes = self.append(&s.id, &rec)?;
+        let bytes = if ephemeral {
+            0
+        } else {
+            self.append(&s.id, &rec)?
+        };
         self.applied(&mut st, &s.id, rec, bytes);
         Ok(())
     }
 
     /// Record that the user looked at the session at `at` (a no-op on
-    /// unknown sessions).
+    /// unknown or ephemeral sessions).
     pub fn mark_seen(&self, id: &SessionId, at: Timestamp) -> Result<()> {
         let mut st = self.lock();
-        if st.loaded(id)?.is_none() {
+        let Some(entry) = st.loaded(id)? else {
+            return Ok(());
+        };
+        if entry.info.ephemeral {
             return Ok(());
         }
         st.seen.insert(id.clone(), at);
         self.save_seen(&st.seen)
+    }
+
+    /// Promote an ephemeral session to a persisted session: write its journal
+    /// atomically, index its nodes for search, and record `seen_at`. A no-op
+    /// for an already-persisted session; `Ok(None)` when the session does not
+    /// exist.
+    pub fn persist_session(&self, id: &SessionId) -> Result<Option<SessionInfo>> {
+        let mut st = self.lock();
+        let already = {
+            let Some(entry) = st.loaded(id)? else {
+                return Ok(None);
+            };
+            !entry.info.ephemeral
+        };
+        if already {
+            return Ok(match st.sessions.get(id) {
+                Some(Entry::Loaded(s)) => Some(st.info(s)),
+                _ => None,
+            });
+        }
+        let Some(entry) = st.loaded(id)? else {
+            return Ok(None);
+        };
+
+        entry.info.ephemeral = false;
+        let seen_at = rumu_core::now().max(entry.info.updated_at);
+        let header = SessionInfo {
+            seen_at: None,
+            status: SessionStatus::Idle,
+            ..entry.info.clone()
+        };
+        let mut branches: Vec<Branch> = entry.branches.values().cloned().collect();
+        branches.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let mut nodes: Vec<Node> = entry
+            .nodes
+            .as_ref()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default();
+        nodes.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+        let mut tasks: Vec<TaskInfo> = entry.tasks.values().cloned().collect();
+        tasks.sort_by(|a, b| {
+            a.started_at
+                .cmp(&b.started_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let bytes = if let Some(root) = &self.root {
+            let mut buf = String::new();
+            let push_rec = |buf: &mut String, rec: &Record| -> Result<()> {
+                let line = serde_json::to_string(rec).map_err(|source| Error::Serialize {
+                    session: id.clone(),
+                    source,
+                })?;
+                buf.push_str(&line);
+                buf.push('\n');
+                Ok(())
+            };
+            push_rec(&mut buf, &Record::Session(header))?;
+            for b in &branches {
+                push_rec(&mut buf, &Record::Branch(b.clone()))?;
+            }
+            for n in &nodes {
+                push_rec(
+                    &mut buf,
+                    &Record::Node {
+                        branch: None,
+                        node: Box::new(n.clone()),
+                    },
+                )?;
+            }
+            for t in &tasks {
+                push_rec(
+                    &mut buf,
+                    &Record::Task(Box::new(TaskInfo {
+                        result: None,
+                        data: None,
+                        ..t.clone()
+                    })),
+                )?;
+            }
+            let path = root.join(format!("{id}.jsonl"));
+            let tmp = root.join(format!("{id}.jsonl.tmp"));
+            std::fs::write(&tmp, buf.as_bytes()).map_err(IoError::at("writing", &tmp))?;
+            std::fs::rename(&tmp, &path).map_err(IoError::at("renaming", &tmp))?;
+            buf.len() as u64
+        } else {
+            0
+        };
+
+        if let Some(Entry::Loaded(s)) = st.sessions.get_mut(id) {
+            s.bytes = bytes;
+            if s.nodes.is_some() {
+                st.loaded_bytes += bytes;
+            }
+        }
+        for n in &nodes {
+            self.index.upsert(n, bytes);
+        }
+        self.index.touch(id, bytes);
+        st.seen.insert(id.clone(), seen_at);
+        self.save_seen(&st.seen)?;
+        Ok(match st.sessions.get(id) {
+            Some(Entry::Loaded(s)) => Some(st.info(s)),
+            _ => None,
+        })
     }
 
     /// Delete a session: its journal file and every in-memory record and
@@ -549,10 +706,11 @@ impl Store {
     /// are dropped (see the insert methods below).
     pub fn delete_session(&self, id: &SessionId) -> Result<()> {
         let mut st = self.lock();
-        if !st.sessions.contains_key(id) {
+        let Some(entry) = st.sessions.get(id) else {
             return Ok(());
-        }
-        if let Some(root) = &self.root {
+        };
+        let ephemeral = matches!(entry, Entry::Loaded(s) if s.info.ephemeral);
+        if !ephemeral && let Some(root) = &self.root {
             let path = root.join(format!("{id}.jsonl"));
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
@@ -571,9 +729,11 @@ impl Store {
             }
         }
         st.status.remove(id);
-        self.index.delete_session(id);
-        if st.seen.remove(id).is_some() {
-            self.save_seen(&st.seen)?;
+        if !ephemeral {
+            self.index.delete_session(id);
+            if st.seen.remove(id).is_some() {
+                self.save_seen(&st.seen)?;
+            }
         }
         Ok(())
     }
@@ -599,11 +759,16 @@ impl Store {
         let mut st = self.lock();
         // The session was deleted while this write was in flight: drop it
         // rather than recreate the file.
-        if st.loaded(&b.session)?.is_none() {
+        let Some(entry) = st.loaded(&b.session)? else {
             return Ok(());
-        }
+        };
+        let ephemeral = entry.info.ephemeral;
         let rec = Record::Branch(b.clone());
-        let bytes = self.append(&b.session, &rec)?;
+        let bytes = if ephemeral {
+            0
+        } else {
+            self.append(&b.session, &rec)?
+        };
         self.applied(&mut st, &b.session, rec, bytes);
         Ok(())
     }
@@ -625,15 +790,20 @@ impl Store {
         let Some(sid) = st.branch_owner.get(id).cloned() else {
             return Ok(()); // a no-op on unknown branches
         };
-        if st.loaded(&sid)?.is_none() {
+        let Some(entry) = st.loaded(&sid)? else {
             return Ok(());
-        }
+        };
+        let ephemeral = entry.info.ephemeral;
         let rec = Record::BranchUpdate {
             id: id.clone(),
             head: None,
             status: Some(status),
         };
-        let bytes = self.append(&sid, &rec)?;
+        let bytes = if ephemeral {
+            0
+        } else {
+            self.append(&sid, &rec)?
+        };
         self.applied(&mut st, &sid, rec, bytes);
         Ok(())
     }
@@ -645,15 +815,20 @@ impl Store {
         let Some(sid) = st.branch_owner.get(id).cloned() else {
             return Ok(()); // a no-op on unknown branches
         };
-        if st.loaded(&sid)?.is_none() {
+        let Some(entry) = st.loaded(&sid)? else {
             return Ok(());
-        }
+        };
+        let ephemeral = entry.info.ephemeral;
         let rec = Record::BranchUpdate {
             id: id.clone(),
             head: Some(head.clone()),
             status: None,
         };
-        let bytes = self.append(&sid, &rec)?;
+        let bytes = if ephemeral {
+            0
+        } else {
+            self.append(&sid, &rec)?
+        };
         self.applied(&mut st, &sid, rec, bytes);
         Ok(())
     }
@@ -663,15 +838,20 @@ impl Store {
     /// record per id wins.
     pub fn append_task(&self, task: &TaskInfo) -> Result<()> {
         let mut st = self.lock();
-        if st.loaded(&task.session)?.is_none() {
+        let Some(entry) = st.loaded(&task.session)? else {
             return Ok(()); // a no-op on unknown sessions
-        }
+        };
+        let ephemeral = entry.info.ephemeral;
         let rec = Record::Task(Box::new(TaskInfo {
             result: None,
             data: None,
             ..task.clone()
         }));
-        let bytes = self.append(&task.session, &rec)?;
+        let bytes = if ephemeral {
+            0
+        } else {
+            self.append(&task.session, &rec)?
+        };
         self.applied(&mut st, &task.session, rec, bytes);
         Ok(())
     }
@@ -731,11 +911,19 @@ impl Store {
         let Some(mut st) = self.lock_nodes(&n.session)? else {
             return Ok(());
         };
+        let ephemeral = matches!(
+            st.sessions.get(&n.session),
+            Some(Entry::Loaded(s)) if s.info.ephemeral
+        );
         let rec = Record::Node {
             branch,
             node: Box::new(n.clone()),
         };
-        let bytes = self.append(&n.session, &rec)?;
+        let bytes = if ephemeral {
+            0
+        } else {
+            self.append(&n.session, &rec)?
+        };
         self.applied(&mut st, &n.session, rec, bytes);
         Ok(())
     }
@@ -750,6 +938,9 @@ impl Store {
         let Some(Entry::Loaded(s)) = st.sessions.get(sid) else {
             return;
         };
+        if s.info.ephemeral {
+            return;
+        }
         match node {
             Some(node) => self.index.upsert(&node, s.bytes),
             None => self.index.touch(sid, s.bytes),
@@ -1375,6 +1566,7 @@ mod tests {
             assistant: "assistant".into(),
             project: None,
             status: SessionStatus::Idle,
+            ephemeral: false,
         };
         store.insert_session(&session).unwrap();
         store.insert_branch(&branch).unwrap();
@@ -2197,6 +2389,190 @@ mod tests {
         // Id-only lookups work off the indexes built during the scan.
         assert!(store.get_node(&sid, &child_id).unwrap().is_some());
         assert!(store.get_branch(&branch_id).unwrap().is_some());
+        assert_eq!(store.nodes_of_session(&sid).unwrap().len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ephemeral_sessions_stay_in_memory_and_out_of_listings_and_index() {
+        let dir = temp_dir("ephemeral");
+        let seen = dir.join("seen.json");
+        let store = Store::open(&dir, &seen).unwrap();
+        let (persisted, _, _) = mk_session(&store);
+
+        let sid = SessionId::new();
+        let root = Node {
+            id: NodeId::new(),
+            parent: None,
+            session: sid.clone(),
+            at: now(),
+            dur_ms: None,
+            body: NodeBody::Note {
+                source: rumu_core::SYSTEM_SOURCE.into(),
+                content: rumu_core::Content::marker(&rumu_core::SessionRoot {
+                    assistant: "assistant".into(),
+                    mounts: vec![],
+                }),
+            },
+        };
+        let branch = Branch {
+            id: BranchId::new(),
+            session: sid.clone(),
+            head: root.id.clone(),
+            forked_from: None,
+            kind: BranchKind::Main,
+            status: BranchStatus::Active,
+            created_at: root.at,
+        };
+        let info = SessionInfo {
+            id: sid.clone(),
+            title: String::new(),
+            title_by: TitleBy::Auto,
+            main_branch: branch.id.clone(),
+            created_at: root.at,
+            updated_at: root.at,
+            touched_at: root.at,
+            seen_at: Some(root.at),
+            assistant: "assistant".into(),
+            project: None,
+            status: SessionStatus::Idle,
+            ephemeral: true,
+        };
+        store.insert_session(&info).unwrap();
+        store.insert_branch(&branch).unwrap();
+        store.insert_node(&root).unwrap();
+
+        let msg = Node {
+            id: NodeId::new(),
+            parent: Some(root.id.clone()),
+            session: sid.clone(),
+            at: now(),
+            dur_ms: None,
+            body: NodeBody::User {
+                content: rumu_core::Content::text("ephemeral secret token xyzzy"),
+            },
+        };
+        store.append_node(&branch.id, &msg).unwrap();
+        store.mark_seen(&sid, now()).unwrap();
+
+        // No journal file and no seen.json entry written.
+        assert!(!dir.join(format!("{sid}.jsonl")).exists());
+        assert!(!seen.exists());
+
+        // Hidden from list_sessions and search index, reachable by id.
+        let listed = store.list_sessions().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, persisted.id);
+        assert!(store.get_session(&sid).unwrap().unwrap().ephemeral);
+        assert_eq!(store.nodes_of_session(&sid).unwrap().len(), 2);
+        assert!(store.indexed_nodes(&sid).unwrap().is_empty());
+        assert!(
+            store
+                .search("xyzzy", &[sid.clone(), persisted.id.clone()], 10, 5)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+
+        // Idle node eviction never unloads an ephemeral session.
+        store.drop_idle(Duration::ZERO);
+        assert_eq!(store.nodes_of_session(&sid).unwrap().len(), 2);
+
+        // idle_ephemeral finds idle ephemeral sessions, not running or persisted ones.
+        assert_eq!(store.idle_ephemeral(Duration::ZERO), vec![sid.clone()]);
+        store.set_status(&sid, SessionStatus::Running);
+        assert!(store.idle_ephemeral(Duration::ZERO).is_empty());
+        store.set_status(&sid, SessionStatus::Idle);
+
+        // Delete removes cleanly.
+        store.delete_session(&sid).unwrap();
+        assert!(store.get_session(&sid).unwrap().is_none());
+        assert!(store.get_branch(&branch.id).unwrap().is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn persisting_an_ephemeral_session_writes_journal_and_indexes_it() {
+        let dir = temp_dir("persist_ephemeral");
+        let seen = dir.join("seen.json");
+        let (sid, branch_id, msg_id) = {
+            let store = Store::open(&dir, &seen).unwrap();
+            let sid = SessionId::new();
+            let root = Node {
+                id: NodeId::new(),
+                parent: None,
+                session: sid.clone(),
+                at: 10,
+                dur_ms: None,
+                body: NodeBody::Note {
+                    source: rumu_core::SYSTEM_SOURCE.into(),
+                    content: rumu_core::Content::marker(&rumu_core::SessionRoot {
+                        assistant: "assistant".into(),
+                        mounts: vec![],
+                    }),
+                },
+            };
+            let branch = Branch {
+                id: BranchId::new(),
+                session: sid.clone(),
+                head: root.id.clone(),
+                forked_from: None,
+                kind: BranchKind::Main,
+                status: BranchStatus::Active,
+                created_at: 10,
+            };
+            let info = SessionInfo {
+                id: sid.clone(),
+                title: "temp chat".into(),
+                title_by: TitleBy::Auto,
+                main_branch: branch.id.clone(),
+                created_at: 10,
+                updated_at: 10,
+                touched_at: 10,
+                seen_at: None,
+                assistant: "assistant".into(),
+                project: None,
+                status: SessionStatus::Idle,
+                ephemeral: true,
+            };
+            store.insert_session(&info).unwrap();
+            store.insert_branch(&branch).unwrap();
+            store.insert_node(&root).unwrap();
+            let msg = Node {
+                id: NodeId::new(),
+                parent: Some(root.id.clone()),
+                session: sid.clone(),
+                at: 20,
+                dur_ms: None,
+                body: NodeBody::User {
+                    content: rumu_core::Content::text("promote me plugh"),
+                },
+            };
+            store.append_node(&branch.id, &msg).unwrap();
+            assert!(!dir.join(format!("{sid}.jsonl")).exists());
+            assert!(store.list_sessions().unwrap().is_empty());
+
+            let promoted = store.persist_session(&sid).unwrap().unwrap();
+            assert!(!promoted.ephemeral);
+            assert!(dir.join(format!("{sid}.jsonl")).exists());
+            assert_eq!(store.list_sessions().unwrap().len(), 1);
+            assert_eq!(
+                store
+                    .search("plugh", std::slice::from_ref(&sid), 10, 5)
+                    .unwrap()
+                    .hits
+                    .len(),
+                1
+            );
+            (sid, branch.id, msg.id)
+        };
+
+        // Reopening loads the persisted session intact.
+        let store = Store::open(&dir, &seen).unwrap();
+        let s = store.get_session(&sid).unwrap().unwrap();
+        assert!(!s.ephemeral);
+        assert_eq!(s.title, "temp chat");
+        assert_eq!(store.get_branch(&branch_id).unwrap().unwrap().head, msg_id);
         assert_eq!(store.nodes_of_session(&sid).unwrap().len(), 2);
         std::fs::remove_dir_all(&dir).ok();
     }

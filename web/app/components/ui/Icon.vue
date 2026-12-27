@@ -44,6 +44,7 @@ import {
   mdiHistory,
   mdiHomeOutline,
   mdiImageOutline,
+  mdiIncognito,
   mdiLayersOutline,
   mdiLightbulbOutline,
   mdiLinkVariant,
@@ -158,6 +159,7 @@ const paths: Record<string, string> = {
   lost: mdiHelpCircleOutline,
   help: mdiHelpCircleOutline,
   timer: mdiTimerOutline,
+  ephemeral: mdiIncognito,
 }
 </script>
 

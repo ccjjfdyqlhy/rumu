@@ -26,7 +26,15 @@
 import { computed } from 'vue'
 import { t } from '../../i18n'
 import { assistantCat } from '../../lib/assistantFace'
-import { connected, isBusy, state } from '../../lib/store'
+import {
+  chooseLandingEphemeral,
+  closeTab,
+  connected,
+  isBusy,
+  landingEphemeral,
+  persistSession,
+  state,
+} from '../../lib/store'
 import { layout, toggleSidebar } from '../../lib/layout'
 import { openArtifact } from '../../lib/artifacts'
 import { openPanelOf } from '../../lib/plugins'
@@ -51,6 +59,7 @@ import PluginPanel from '../plugins/PluginPanel.vue'
 import AssistantAvatar from '../brand/AssistantAvatar.vue'
 import RumuMark from '../brand/RumuMark.vue'
 import Icon from '../ui/Icon.vue'
+import Popover from '../ui/Popover.vue'
 
 /** The side pane's place: an overlay below xl, the sheet's right half at xl,
  *  where its header lines up with the view tabs' row (lg:h-9.75 + its rule). */
@@ -94,8 +103,14 @@ const scope = computed(() => {
       "
     >
       <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header class="flex-none px-4 sm:px-6" :class="{ 'border-b border-line-soft': state.sessionId }">
-          <div class="flex items-center gap-2 lg:hidden" :class="state.sessionId ? 'min-h-14' : 'min-h-16'">
+        <header
+          class="flex-none"
+          :class="state.sessionId ? 'border-b border-line-soft px-4 sm:px-6' : 'px-4 lg:px-3'"
+        >
+          <div
+            class="flex items-center gap-2"
+            :class="state.sessionId ? 'min-h-14 lg:hidden' : 'min-h-16 lg:min-h-0 lg:pt-3'"
+          >
             <!-- the sessions sidebar is a drawer below lg -->
             <button
               class="icon-btn -ml-1.5 size-8 flex-none lg:hidden"
@@ -115,13 +130,28 @@ const scope = computed(() => {
             >
               <span
                 :key="state.sessionId ?? ''"
-                class="min-w-0 truncate text-title font-bold"
+                class="min-w-0 truncate text-title font-bold lg:hidden"
                 :title="state.session?.title"
               >
                 {{ state.session?.title || (state.sessionId ? t('common.untitled') : '') }}
               </span>
             </Transition>
             <span class="ml-auto flex min-w-0 flex-none items-center gap-2">
+              <button
+                v-if="!state.sessionId && !state.booting"
+                type="button"
+                class="inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-meta font-semibold transition-colors"
+                :class="
+                  landingEphemeral
+                    ? 'bg-brand-soft text-brand-strong'
+                    : 'text-ink-3 hover:bg-surface-2 hover:text-ink'
+                "
+                :aria-pressed="landingEphemeral"
+                @click="chooseLandingEphemeral(!landingEphemeral)"
+              >
+                <Icon name="ephemeral" :size="14" />
+                <span>{{ t('chat.newSession.ephemeral') }}</span>
+              </button>
               <Transition
                 enter-active-class="transition duration-200 ease-soft"
                 enter-from-class="translate-x-1 opacity-0"
@@ -130,7 +160,7 @@ const scope = computed(() => {
               >
                 <span
                   v-if="isBusy"
-                  class="mr-1 inline-flex items-center gap-2 text-micro font-semibold text-brand-strong"
+                  class="mr-1 inline-flex items-center gap-2 text-micro font-semibold text-brand-strong lg:hidden"
                 >
                   <span class="dot-live size-1.5 rounded-full bg-brand" />
                   <span class="hidden sm:inline">{{ t('chat.header.running') }}</span>
@@ -141,6 +171,44 @@ const scope = computed(() => {
           <div v-if="state.sessionId" class="flex gap-4 lg:h-9.75 lg:items-end">
             <ViewTabs class="flex-none" />
             <span class="ml-auto flex min-w-0 items-center gap-1.5 pb-1.5">
+              <Popover
+                v-if="state.session?.ephemeral"
+                :label="t('chat.header.ephemeral')"
+                placement="bottom-end"
+                menu
+                role="menu"
+              >
+                <template #trigger="{ open, toggle }">
+                  <button
+                    type="button"
+                    class="inline-flex h-6 flex-none items-center gap-1 rounded-full bg-brand-soft pr-1.5 pl-2 text-meta font-semibold text-brand-strong transition-colors hover:bg-brand/15"
+                    :aria-expanded="open"
+                    @click="toggle"
+                  >
+                    <Icon name="ephemeral" :size="13" />
+                    <span>{{ t('chat.header.ephemeral') }}</span>
+                    <Icon name="down" :size="11" />
+                  </button>
+                </template>
+                <template #default="{ close }">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="menu-item"
+                    @click="(close(), persistSession(state.sessionId))"
+                  >
+                    {{ t('chat.header.persistEphemeral') }}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="menu-item-danger"
+                    @click="(close(), closeTab(state.sessionId))"
+                  >
+                    {{ t('chat.header.endEphemeral') }}
+                  </button>
+                </template>
+              </Popover>
               <!-- wide, the title row is gone: who the session runs as sits here -->
               <button
                 v-if="scope"

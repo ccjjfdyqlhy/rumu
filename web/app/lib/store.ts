@@ -130,6 +130,7 @@ export {
   newSession,
   openSession,
   openTaskDetail,
+  persistSession,
   taskChild,
   compactBranch,
   defaultAssistant,
@@ -157,6 +158,7 @@ export {
 
 export {
   chooseLandingAssistant,
+  chooseLandingEphemeral,
   chooseLandingProject,
   clearPendingPromote,
   createProject,
@@ -164,6 +166,7 @@ export {
   folderProjectName,
   folderWorkspaceName,
   landingAssistant,
+  landingEphemeral,
   landingProject,
   moveSession,
   pendingPromote,

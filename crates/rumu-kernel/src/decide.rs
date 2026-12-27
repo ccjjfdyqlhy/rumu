@@ -155,12 +155,30 @@ impl Kernel {
         Ok(())
     }
 
-    /// `decision.list`: every decision still waiting, oldest first.
+    /// `decision.list`: every decision still waiting, oldest first. Without
+    /// `session`, omits ephemeral sessions' decisions (those belong to the
+    /// client that opened them); with `session`, returns only that session's.
     pub fn decisions(&self) -> Vec<Value> {
+        self.decisions_filtered(None)
+    }
+
+    /// Pending decisions of `session` only, oldest first.
+    pub fn decisions_for(&self, session: &SessionId) -> Vec<Value> {
+        self.decisions_filtered(Some(session))
+    }
+
+    fn decisions_filtered(&self, only: Option<&SessionId>) -> Vec<Value> {
         let inner = self.inner.lock().unwrap();
         let mut list: Vec<(u64, Value)> = inner
             .decisions
             .iter()
+            .filter(|(_, d)| {
+                let sid = d.params.get("session").and_then(Value::as_str);
+                match only {
+                    Some(target) => sid == Some(target.0.as_str()),
+                    None => sid.is_none_or(|s| !self.is_ephemeral(&SessionId::from(s))),
+                }
+            })
             .map(|(id, d)| {
                 let seq = id.trim_start_matches("decision-").parse().unwrap_or(0);
                 (seq, d.params.clone())

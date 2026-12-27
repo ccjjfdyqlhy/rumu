@@ -104,6 +104,28 @@ export function machineOf(id: SessionId): MachineName | undefined {
   return machines.of[id]
 }
 
+/** Remember which machine `id` lives on (default: the currently shown one),
+ *  flushing right away when `immediate` is set so an instant reload sees it. */
+export function rememberMachine(
+  id: SessionId,
+  name: MachineName = machines.current,
+  immediate = false,
+): void {
+  machines.of[id] = name
+  if (immediate) {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(machines.of))
+    } catch {
+      // only a shortcut
+    }
+  }
+}
+
+/** Drop a deleted session's remembered machine. */
+export function forgetMachine(id: SessionId): void {
+  delete machines.of[id]
+}
+
 /** Follow the machines the serving one lists (`settings.get`): read the
  *  new ones' lists. Nothing is set up while it lists none: a single machine
  *  keeps the page as it was. */
@@ -181,12 +203,13 @@ rumu.onMachinePush('session.updated', (name, p) => {
   const m = live(name)
   if (!m) return
   const info = (p as { session: SessionInfo }).session
+  machines.of[info.id] = name
+  if (info.ephemeral) return
   const i = m.sessions.findIndex((x) => x.id === info.id)
   // The shown machine's notify from the store's push (pushes.ts).
   if (name !== rumu.target) notifyStatus(m.sessions[i], info)
   if (i >= 0) m.sessions[i] = info
   else m.sessions.push(info)
-  machines.of[info.id] = name
 })
 rumu.onMachinePush('session.deleted', (name, p) => {
   const m = live(name)
@@ -293,7 +316,11 @@ export function switchMachine(name: MachineName): Promise<void> {
 export function locate(id: SessionId, ms = 6000): Promise<MachineName | null> {
   const find = (): MachineName | null | undefined => {
     const known = machines.of[id]
-    if (known !== undefined && machineState(known)) return known
+    if (known !== undefined) {
+      const m = machineState(known)
+      if (m && compatible(m)) return known
+      if (m && m.protocol === null) return undefined
+    }
     for (const m of machines.all) if (m.sessions.some((s) => s.id === id)) return m.name
     // every machine that can answer has answered: nobody has it
     if (machines.all.every((m) => m.listed || (m.protocol !== null && !compatible(m)))) return null

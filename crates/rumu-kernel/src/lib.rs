@@ -609,6 +609,31 @@ impl Kernel {
         Ok(self.store.list_sessions()?)
     }
 
+    pub fn get_session(&self, session: &SessionId) -> Result<Option<SessionInfo>> {
+        Ok(self.store.get_session(session)?)
+    }
+
+    /// True when `session` exists and is ephemeral.
+    pub fn is_ephemeral(&self, session: &SessionId) -> bool {
+        self.store
+            .get_session(session)
+            .ok()
+            .flatten()
+            .is_some_and(|s| s.ephemeral)
+    }
+
+    /// Delete every ephemeral session that has been idle for at least `unused`.
+    pub fn reap_idle_ephemeral(&self, unused: Duration) -> usize {
+        let ids = self.store.idle_ephemeral(unused);
+        let mut removed = 0;
+        for id in ids {
+            if self.delete_session(&id).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     pub fn session_tree(
         &self,
         session: &SessionId,
@@ -738,6 +763,23 @@ impl Kernel {
         self: &Arc<Self>,
         root_data: SessionRoot,
     ) -> Result<(SessionInfo, Branch)> {
+        self.create_session_inner(root_data, false).await
+    }
+
+    /// Create an ephemeral session: kept in memory only (no journal, no search
+    /// index, hidden from listings) until deleted or reaped.
+    pub async fn create_ephemeral_session(
+        self: &Arc<Self>,
+        root_data: SessionRoot,
+    ) -> Result<(SessionInfo, Branch)> {
+        self.create_session_inner(root_data, true).await
+    }
+
+    async fn create_session_inner(
+        self: &Arc<Self>,
+        root_data: SessionRoot,
+        ephemeral: bool,
+    ) -> Result<(SessionInfo, Branch)> {
         let assistant = root_data.assistant.clone();
         let at = now();
         let session = SessionId::new();
@@ -769,12 +811,13 @@ impl Kernel {
             created_at: at,
             updated_at: at,
             touched_at: at,
-            seen_at: Some(at),
+            seen_at: (!ephemeral).then_some(at),
             assistant,
             project: derive_state(std::slice::from_ref(&root))
                 .project()
                 .map(str::to_owned),
             status: SessionStatus::Idle,
+            ephemeral,
         };
         self.store.insert_session(&info)?;
         self.store.insert_branch(&branch)?;
@@ -794,6 +837,24 @@ impl Kernel {
             .get_session(&session)?
             .ok_or_else(|| Error::SessionNotFound(session.clone()))
             .map(|info| (info, branch))
+    }
+
+    /// Promote an ephemeral session to a normal persisted session: flush it
+    /// to disk and the search index, announce it as `session.updated` to all
+    /// clients, and generate a model title if configured.
+    pub fn persist_session(self: &Arc<Self>, session: &SessionId) -> Result<SessionInfo> {
+        let info = self
+            .store
+            .persist_session(session)?
+            .ok_or_else(|| Error::SessionNotFound(session.clone()))?;
+        if info.title_by == TitleBy::Auto
+            && self.llm.titles() == Titles::Model
+            && !info.title.is_empty()
+        {
+            self.spawn_title(info.clone());
+        }
+        self.push_session(info.clone());
+        Ok(info)
     }
 
     /// Delete a session: cancel every loop and background task it owns, then
@@ -1105,7 +1166,7 @@ impl Kernel {
                 session.title_by = TitleBy::Auto;
                 session.updated_at = at;
                 self.store.update_session(&session)?;
-                if first && titles == Titles::Model {
+                if first && titles == Titles::Model && !session.ephemeral {
                     self.spawn_title(session.clone());
                 }
             }
@@ -1861,6 +1922,7 @@ impl Kernel {
             assistant: src.assistant.clone(),
             project: derive_state(&path).project().map(str::to_owned),
             status: SessionStatus::Idle,
+            ephemeral: false,
         };
         // The session row first: the store drops writes for unknown sessions.
         self.store.insert_session(&info)?;

@@ -352,9 +352,9 @@ async fn file_image(
     let sid = SessionId::from(session.as_str());
     let mut workspaces = state
         .kernel
-        .list_sessions()
+        .get_session(&sid)
         .ok()
-        .and_then(|list| list.into_iter().find(|s| s.id == sid))
+        .flatten()
         .and_then(|s| state.kernel.branch_path(&s.main_branch).ok())
         .map(|(_, st)| st.workspaces)
         .unwrap_or_else(|| vec![state.workspaces.scratch(&sid)]);
@@ -474,6 +474,7 @@ async fn handle_socket(state: AppState, socket: HttpWebSocket) {
     });
 
     let mut feed = Feed::default();
+    let conn = Arc::new(std::sync::Mutex::new(ConnEphemeral::default()));
     // Links to the other machines this client talks to, made on its first
     // frame for each.
     let mut uplinks = HashMap::new();
@@ -483,6 +484,11 @@ async fn handle_socket(state: AppState, socket: HttpWebSocket) {
         tokio::select! {
             push = sub.recv() => match push {
                 Ok(mut v) => {
+                    if let Some(sid) = ephemeral_push_session(&state.kernel, &v)
+                        && !conn.lock().unwrap().visible.contains(&sid)
+                    {
+                        continue;
+                    }
                     if let Some(watched) = &feed.session
                         && push_session(&state.kernel, &v).is_some_and(|s| Some(&s) != watched.as_ref())
                     {
@@ -530,7 +536,7 @@ async fn handle_socket(state: AppState, socket: HttpWebSocket) {
                     }
                     // Answered in order, not spawned: the pushes after the
                     // reply, and the requests after it, see the new filter.
-                    if let Some(reply) = feed.control(&state.kernel, &text) {
+                    if let Some(reply) = feed.control(&state.kernel, &conn, &text) {
                         if tx.send(Frame::text(reply.to_string())).await.is_err() {
                             break;
                         }
@@ -538,8 +544,9 @@ async fn handle_socket(state: AppState, socket: HttpWebSocket) {
                     }
                     let state = state.clone();
                     let tx = tx.clone();
+                    let conn = conn.clone();
                     tokio::spawn(async move {
-                        let reply = handle_request(&state, &text).await;
+                        let reply = handle_request(&state, &conn, &text).await;
                         let _ = tx.send(Frame::text(reply)).await;
                     });
                 }
@@ -547,6 +554,10 @@ async fn handle_socket(state: AppState, socket: HttpWebSocket) {
                 Some(_) => {}
             },
         }
+    }
+    let doomed: Vec<SessionId> = std::mem::take(&mut conn.lock().unwrap().delete_on_close);
+    for sid in doomed {
+        let _ = state.kernel.delete_session(&sid);
     }
     writer.abort();
 }
@@ -592,11 +603,24 @@ struct Feed {
     due: Option<Instant>,
 }
 
+/// Per-connection tracking of ephemeral sessions: which ones this client may
+/// receive pushes for, and which ones are deleted when the socket closes.
+#[derive(Default)]
+struct ConnEphemeral {
+    visible: HashSet<SessionId>,
+    delete_on_close: Vec<SessionId>,
+}
+
 impl Feed {
     /// Answer a request the connection itself handles (`session.watch`,
     /// `branch.watch`, `task.watch`): in order, so the pushes after the
     /// reply see the new filter.
-    fn control(&mut self, kernel: &Kernel, raw: &str) -> Option<Value> {
+    fn control(
+        &mut self,
+        kernel: &Kernel,
+        conn: &std::sync::Mutex<ConnEphemeral>,
+        raw: &str,
+    ) -> Option<Value> {
         #[derive(Deserialize)]
         struct Req {
             #[serde(default)]
@@ -616,6 +640,11 @@ impl Feed {
             // `{ session: id | null }`: take only the pushes about that
             // session (and the ones every client gets).
             "session.watch" => {
+                if let Some(sid) = &req.params.session
+                    && kernel.is_ephemeral(sid)
+                {
+                    conn.lock().unwrap().visible.insert(sid.clone());
+                }
                 self.session = Some(req.params.session);
                 Value::Null
             }
@@ -841,6 +870,29 @@ fn push_session(kernel: &Kernel, push: &Value) -> Option<SessionId> {
     }
 }
 
+/// If `push` is about an ephemeral session, returns its id. Such pushes go
+/// only to connections that created or explicitly watched that session.
+fn ephemeral_push_session(kernel: &Kernel, push: &Value) -> Option<SessionId> {
+    let method = push["method"].as_str()?;
+    let p = &push["params"];
+    match method {
+        "session.updated" | "session.deleted" => {
+            let s = p.get("session")?;
+            (s.get("ephemeral").and_then(Value::as_bool) == Some(true))
+                .then(|| s.get("id").and_then(Value::as_str).map(SessionId::from))
+                .flatten()
+        }
+        "decision.requested" => {
+            let sid = SessionId::from(p.get("session").and_then(Value::as_str)?);
+            kernel.is_ephemeral(&sid).then_some(sid)
+        }
+        _ => {
+            let sid = push_session(kernel, push)?;
+            kernel.is_ephemeral(&sid).then_some(sid)
+        }
+    }
+}
+
 fn parse_params<T: serde::de::DeserializeOwned>(p: &Value) -> Result<T> {
     serde_json::from_value(p.clone()).map_err(|e| ServerError::InvalidParams(e.to_string()))
 }
@@ -855,7 +907,11 @@ fn settings_edit(
     Ok(info)
 }
 
-async fn handle_request(state: &AppState, raw: &str) -> String {
+async fn handle_request(
+    state: &AppState,
+    conn: &std::sync::Mutex<ConnEphemeral>,
+    raw: &str,
+) -> String {
     let req: Value = match serde_json::from_str(raw) {
         Ok(v) => v,
         Err(e) => {
@@ -870,7 +926,34 @@ async fn handle_request(state: &AppState, raw: &str) -> String {
         .to_owned();
     let params = req.get("params").cloned().unwrap_or(json!({}));
     match call(state, &method, &params).await {
-        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string(),
+        Ok(result) => {
+            if method == "session.create"
+                && result
+                    .pointer("/session/ephemeral")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                && let Some(sid) = result.pointer("/session/id").and_then(Value::as_str)
+            {
+                let sid = SessionId::from(sid);
+                let mut guard = conn.lock().unwrap();
+                guard.visible.insert(sid.clone());
+                if params.get("delete_on_close").and_then(Value::as_bool) == Some(true) {
+                    guard.delete_on_close.push(sid);
+                }
+            } else if method == "session.get"
+                && result.get("ephemeral").and_then(Value::as_bool) == Some(true)
+                && let Some(sid) = result.get("id").and_then(Value::as_str)
+            {
+                conn.lock().unwrap().visible.insert(SessionId::from(sid));
+            } else if (method == "session.delete" || method == "session.persist")
+                && let Some(sid) = params.get("session").and_then(Value::as_str)
+            {
+                let sid = SessionId::from(sid);
+                let mut guard = conn.lock().unwrap();
+                guard.delete_on_close.retain(|s| s != &sid);
+            }
+            json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
+        }
         Err((code, message, data)) => error_frame(id, code, message, data).to_string(),
     }
 }
@@ -925,22 +1008,46 @@ async fn dispatch(state: &AppState, method: &str, p: &Value) -> Result<Value> {
 
         "session.list" => Ok(json!(kernel.list_sessions()?)),
 
+        "session.get" => {
+            let session: SessionId = str_param(p, "session")?.into();
+            Ok(json!(kernel.get_session(&session)?))
+        }
+
+        "session.persist" => {
+            let session: SessionId = str_param(p, "session")?.into();
+            let info = kernel.persist_session(&session)?;
+            Ok(json!({ "session": info }))
+        }
+
         "session.create" => {
             // The assistant deck id (the default assistant when omitted),
             // with its default mounts, in the `project` deck (when omitted
             // or null, the first project deck among the default mounts).
+            // With `ephemeral: true` (or `delete_on_close: true`), the
+            // session stays in memory only and out of listings/search.
             let deck = assistant_param(state, p)?;
             let project = project_param(state, p)?;
+            let delete_on_close = p
+                .get("delete_on_close")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let ephemeral = p
+                .get("ephemeral")
+                .and_then(Value::as_bool)
+                .unwrap_or(delete_on_close);
             let mounts =
                 state
                     .decks
                     .session_mounts(deck.id(), project.as_ref().map(|d| d.id()), None);
-            let (session, branch) = kernel
-                .create_rooted_session(SessionRoot {
-                    assistant: deck.id().to_owned(),
-                    mounts,
-                })
-                .await?;
+            let root = SessionRoot {
+                assistant: deck.id().to_owned(),
+                mounts,
+            };
+            let (session, branch) = if ephemeral {
+                kernel.create_ephemeral_session(root).await?
+            } else {
+                kernel.create_rooted_session(root).await?
+            };
             Ok(json!({ "session": session, "branch": branch }))
         }
 
@@ -955,9 +1062,7 @@ async fn dispatch(state: &AppState, method: &str, p: &Value) -> Result<Value> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let info = kernel
-                .list_sessions()?
-                .into_iter()
-                .find(|s| s.id == session)
+                .get_session(&session)?
                 .ok_or_else(|| ServerError::InvalidParams(format!("no session `{session}`")))?;
             let mounts = kernel.branch_path(&info.main_branch)?.1.mounts;
             let old = mounts.iter().find(|m| m.project);
@@ -1477,7 +1582,15 @@ which you can read, edit and `show`.",
         }
 
         // Questions a tool call put to the user (`decision.requested`).
-        "decision.list" => Ok(json!(kernel.decisions())),
+        // Without `session`, returns all non-ephemeral pending decisions; with
+        // `session`, returns only that session's (including ephemeral ones).
+        "decision.list" => {
+            let list = match p.get("session").and_then(Value::as_str) {
+                Some(sid) => kernel.decisions_for(&SessionId::from(sid)),
+                None => kernel.decisions(),
+            };
+            Ok(json!(list))
+        }
 
         "decision.answer" => {
             let id = str_param(p, "id")?;

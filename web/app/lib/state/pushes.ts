@@ -37,14 +37,18 @@ import { machines } from '../machines'
 import { artifactOf } from '../artifacts'
 import {
   closeSession,
+  dropEphemeralLocal,
   forgetSession,
   markSeen,
   openSession,
+  reconcileEphemeralSessions,
   refreshAssistants,
   refreshCards,
   refreshLists,
+  upsertEphemeral,
   watchSession,
 } from './sessions'
+import { promoteTab } from './tabs'
 import { onSettingsUpdated, refreshSettings } from './models'
 import type { SettingsInfo } from '../generated/SettingsInfo'
 import { refreshLibrary } from './library'
@@ -235,6 +239,16 @@ function onBranchUpdated(p: BranchUpdatedPush): void {
 
 function onSessionUpdated(p: SessionUpdatedPush): void {
   const s = p.session
+  if (s.ephemeral) {
+    upsertEphemeral(s)
+    if (s.project && !state.projects.some((x) => x.id === s.project)) void refreshProjects().catch(() => {})
+    if (state.sessionId === s.id) state.session = s
+    return
+  }
+  if (state.ephemeralSessions.some((x) => x.id === s.id)) {
+    dropEphemeralLocal(s.id)
+    promoteTab(s.id)
+  }
   const i = state.sessions.findIndex((x) => x.id === s.id)
   notifyStatus(state.sessions[i], s)
   if (i >= 0) state.sessions[i] = s
@@ -425,6 +439,7 @@ export function startApp(): void {
     // A reconnect resyncs the open library; boot follows the session URL. A
     // URL naming an unknown session falls back to the landing page.
     if (state.page?.page === 'decks') void refreshLibrary()
+    void reconcileEphemeralSessions()
     const target = sessionIdFromLocation() ?? state.sessionId
     // A new connection gets every push until told otherwise.
     if (!target) watchSession(null)

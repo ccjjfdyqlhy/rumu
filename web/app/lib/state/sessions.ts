@@ -27,11 +27,22 @@ import type { FileRef } from '../generated/FileRef'
 import type { RevertFile } from '../generated/RevertFile'
 import type { RevertPlan } from '../generated/RevertPlan'
 import { activeDraft, dropDraft, pruneDrafts, storedAttachment } from './drafts'
-import { allSessions, locate, machines, multiMachine, switchMachine } from '../machines'
+import {
+  allSessions,
+  compatible,
+  forgetMachine,
+  locate,
+  machineOf,
+  machineState,
+  machines,
+  multiMachine,
+  rememberMachine,
+  switchMachine,
+} from '../machines'
 import { typedText } from '../attachments'
 import { currentPick, models } from './models'
 import { isUnseen, sessionStatus, unrepliedPrompt } from './derived'
-import { addTab, dropTab, keepTab, pruneTabs, tabStates, tabs, trimTabs } from './tabs'
+import { addTab, dropTab, keepTab, promoteTab, pruneTabs, tabStates, tabs, trimTabs } from './tabs'
 import { state } from './state'
 import { fetchTree, findAgentChild, goToEnd, loadPath, moveHead, replaceTree } from './tree'
 import { peekPlace, takePlace } from './scrollPlace'
@@ -43,9 +54,105 @@ import {
   chooseLandingAssistant,
   chooseLandingProject,
   landingAssistant,
+  landingEphemeral,
   landingProject,
   resetLandingPicks,
 } from './projects'
+
+const EPHEMERAL_SESSIONS_KEY = 'rumu.ephemeralSessions'
+
+function saveEphemeral(): void {
+  try {
+    if (state.ephemeralSessions.length) {
+      sessionStorage.setItem(EPHEMERAL_SESSIONS_KEY, JSON.stringify(state.ephemeralSessions))
+    } else {
+      sessionStorage.removeItem(EPHEMERAL_SESSIONS_KEY)
+    }
+  } catch {
+    // storage full or blocked
+  }
+}
+
+function isEphemeral(id: SessionId): boolean {
+  return (
+    state.ephemeralSessions.some((s) => s.id === id) ||
+    (state.session?.id === id && !!state.session.ephemeral)
+  )
+}
+
+export function upsertEphemeral(s: SessionInfo): void {
+  const i = state.ephemeralSessions.findIndex((x) => x.id === s.id)
+  if (i >= 0) state.ephemeralSessions[i] = s
+  else state.ephemeralSessions.push(s)
+  saveEphemeral()
+}
+
+export function dropEphemeralLocal(id: SessionId): void {
+  const next = state.ephemeralSessions.filter((s) => s.id !== id)
+  if (next.length !== state.ephemeralSessions.length) {
+    state.ephemeralSessions = next
+    saveEphemeral()
+  }
+}
+
+function discardEphemeral(id: SessionId): void {
+  const machine = machineOf(id)
+  dropEphemeralLocal(id)
+  state.decisions = state.decisions.filter((d) => d.session !== id)
+  dropDraft(id)
+  forgetFold(id)
+  forgetMachine(id)
+  rumu.request('session.delete', { session: id }, machine).catch(() => {})
+}
+
+/** Verify ephemeral sessions restored from sessionStorage against their
+ *  machines after a reload or reconnect, dropping any that were reaped or lost
+ *  across a server restart. */
+export async function reconcileEphemeralSessions(): Promise<void> {
+  const list = [...state.ephemeralSessions]
+  for (const s of list) {
+    const machine = machineOf(s.id) ?? machines.current
+    if (machine) {
+      const m = machineState(machine)
+      if (!m || !m.connected || !compatible(m)) continue
+    }
+    try {
+      const info = await rumu.request<SessionInfo | null>('session.get', { session: s.id }, machine)
+      if (!info) {
+        dropEphemeralLocal(s.id)
+        if (state.sessionId !== s.id) dropTab(s.id)
+        forgetMachine(s.id)
+      } else if (info.ephemeral) {
+        upsertEphemeral(info)
+        rememberMachine(info.id, machine)
+      } else {
+        dropEphemeralLocal(info.id)
+        promoteTab(info.id)
+      }
+    } catch {
+      // machine unreachable right now: keep until it answers
+    }
+  }
+}
+
+/** Convert an ephemeral session into a normal persisted session. */
+export async function persistSession(id: SessionId): Promise<void> {
+  const machine = machineOf(id)
+  try {
+    const res = await rumu.request<{ session: SessionInfo }>('session.persist', { session: id }, machine)
+    const s = res.session
+    dropEphemeralLocal(s.id)
+    promoteTab(s.id)
+    if (machine === undefined || machine === machines.current) {
+      const i = state.sessions.findIndex((x) => x.id === s.id)
+      if (i >= 0) state.sessions[i] = s
+      else state.sessions.push(s)
+    }
+    if (state.sessionId === s.id) state.session = s
+  } catch (err) {
+    toast('error', t('errors.persistSession'), (err as Error).message)
+  }
+}
 
 /** The id of the default assistant ('' before the roster has loaded). */
 export function defaultAssistant(): string {
@@ -176,19 +283,30 @@ export async function openSession(
     }
   }
   watchSession(id)
-  const mainId = state.sessions.find((s) => s.id === id)?.main_branch
+  const mainId =
+    state.sessions.find((s) => s.id === id)?.main_branch ??
+    state.ephemeralSessions.find((s) => s.id === id)?.main_branch
   watchBranchesNow(mainId ? [mainId] : [], false)
   try {
     const tree = await fetchTree(id, peekPlace(id)?.node)
     if (seq !== openSeq) return false
     if (tree.session.main_branch !== mainId) watchBranchesNow([tree.session.main_branch], false)
+    if (tree.session.ephemeral) {
+      upsertEphemeral(tree.session)
+      rememberMachine(tree.session.id, machines.current, true)
+    }
     if (state.sessionId !== tree.session.id) {
       takePlace(tree.session.id)
       if (state.sessionId) leaveTab(state.sessionId)
       // An address being followed names the view itself.
       enterTab(tree.session.id, opts.history === 'none')
     }
-    addTab(tree.session.id, state.sessionId, !!opts.keep)
+    addTab(
+      tree.session.id,
+      state.sessionId,
+      !!opts.keep || !!tree.session.ephemeral,
+      !!tree.session.ephemeral,
+    )
     trimTabs(settledTab(tree.session.id))
     keptUnread = null
     state.sessionId = tree.session.id
@@ -205,6 +323,16 @@ export async function openSession(
     if (!tree.state) await loadPath(tree.session.main_branch)
     markSeen()
     void refreshTasks(tree.session.id)
+    if (tree.session.ephemeral) {
+      rumu
+        .request<PendingDecision[]>('decision.list', { session: tree.session.id })
+        .then((list) => {
+          for (const d of list) {
+            if (!state.decisions.some((x) => x.id === d.id)) state.decisions.push(d)
+          }
+        })
+        .catch(() => {})
+    }
     return true
   } catch (err) {
     if (seq === openSeq) watchSession(state.sessionId)
@@ -253,7 +381,7 @@ let keptUnread: SessionId | null = null
  *  never seen before starts being tracked). The server pushes the result. */
 export function markSeen(): void {
   const s = state.session
-  if (!s || s.id === keptUnread || document.visibilityState !== 'visible') return
+  if (!s || s.ephemeral || s.id === keptUnread || document.visibilityState !== 'visible') return
   if (s.seen_at != null && !isUnseen(s)) return
   rumu.request('session.seen', { session: s.id }).catch(() => {})
 }
@@ -270,9 +398,12 @@ export async function markUnread(id: SessionId): Promise<void> {
 }
 
 /** Close a session's tab; closing the one in view opens its neighbour, or
- *  the landing page when it was the last. */
+ *  the landing page when it was the last. Closing an ephemeral tab also
+ *  deletes its session on the server. */
 export function closeTab(id: SessionId): void {
+  const ephemeral = isEphemeral(id)
   const next = dropTab(id)
+  if (ephemeral) discardEphemeral(id)
   if (id !== state.sessionId) return
   if (next) void openSession(next)
   else goHome()
@@ -280,7 +411,11 @@ export function closeTab(id: SessionId): void {
 
 /** Close every tab but `id`'s, opening it. */
 export function closeOtherTabs(id: SessionId): void {
-  for (const other of tabs.ids.filter((x) => x !== id)) dropTab(other)
+  for (const other of tabs.ids.filter((x) => x !== id)) {
+    const ephemeral = isEphemeral(other)
+    dropTab(other)
+    if (ephemeral) discardEphemeral(other)
+  }
   if (id !== state.sessionId) void openSession(id)
 }
 
@@ -432,21 +567,28 @@ export function openTaskDetail(id: TaskId): void {
   state.agentView = null
 }
 
-/** Start a session of the landing picks: who it runs as and the project it
- *  works in (`null`: none). */
+/** Start a session of the landing picks: who it runs as, the project it
+ *  works in (`null`: none), and whether it is ephemeral. */
 export async function newSession(): Promise<boolean> {
   try {
     const assistant = landingAssistant.value || undefined
     const project = landingProject.value
+    const ephemeral = landingEphemeral.value
     const res = await rumu.request<{ session: SessionInfo; branch: Branch }>('session.create', {
       assistant,
       project,
+      ...(ephemeral ? { ephemeral: true } : {}),
     })
     resetLandingPicks()
-    // The server may have pushed session.updated for it already.
-    const i = state.sessions.findIndex((s) => s.id === res.session.id)
-    if (i >= 0) state.sessions[i] = res.session
-    else state.sessions.push(res.session)
+    if (res.session.ephemeral) {
+      upsertEphemeral(res.session)
+      rememberMachine(res.session.id, machines.current, true)
+    } else {
+      // The server may have pushed session.updated for it already.
+      const i = state.sessions.findIndex((s) => s.id === res.session.id)
+      if (i >= 0) state.sessions[i] = res.session
+      else state.sessions.push(res.session)
+    }
     return await openSession(res.session.id, { keep: true })
   } catch (err) {
     toast('error', t('errors.newSession'), (err as Error).message)
@@ -484,6 +626,9 @@ export async function forkSession(node: NodeId): Promise<void> {
  * replaced so Back cannot reopen a dead session. */
 export function forgetSession(id: SessionId): void {
   state.sessions = state.sessions.filter((s) => s.id !== id)
+  dropEphemeralLocal(id)
+  state.decisions = state.decisions.filter((d) => d.session !== id)
+  forgetMachine(id)
   dropTab(id)
   if (state.sessionId === id) {
     closeSession()

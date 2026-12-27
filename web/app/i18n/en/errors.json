@@ -5,6 +5,7 @@
   "listingTasks": "Couldn't load tasks",
   "killing": "Couldn't kill {id}",
   "newSession": "Couldn't start session",
+  "persistSession": "Couldn't save session",
   "deleteSession": "Couldn't delete session",
   "retitleSession": "Couldn't regenerate the title",
   "renameSession": "Couldn't rename the session",

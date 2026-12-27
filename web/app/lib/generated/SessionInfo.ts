@@ -40,4 +40,9 @@ project?: string,
  * What the session is doing. Kept by the kernel beside the session in
  * the store, never in the journal.
  */
-status?: SessionStatus, };
+status?: SessionStatus, 
+/**
+ * Kept in memory only (no journal, no search index, omitted from session
+ * listings) and discarded when closed or idle past its TTL.
+ */
+ephemeral?: boolean, };

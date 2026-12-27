@@ -47,7 +47,8 @@
     "assistant": "助手",
     "project": "项目",
     "noProject": "无项目",
-    "pickAssistant": "选择助手"
+    "pickAssistant": "选择助手",
+    "ephemeral": "临时会话"
   },
   "welcome": "今天要和 {assistant} 做些什么？",
   "composer": {
@@ -95,7 +96,10 @@
     "moveProject": "移到其他项目",
     "undoAutoProject": "撤回",
     "undoAutoProjectTitle": "退出自动归入的项目，本会话不再自动归类",
-    "promoteToProject": "转为项目…"
+    "promoteToProject": "转为项目…",
+    "ephemeral": "临时会话",
+    "persistEphemeral": "保留为持久会话",
+    "endEphemeral": "结束临时会话"
   },
   "message": {
     "more": "更多",

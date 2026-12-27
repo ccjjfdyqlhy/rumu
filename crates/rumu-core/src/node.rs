@@ -1096,6 +1096,11 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "SessionStatus::is_idle")]
     #[ts(as = "Option<SessionStatus>", optional)]
     pub status: SessionStatus,
+    /// Kept in memory only (no journal, no search index, omitted from session
+    /// listings) and discarded when closed or idle past its TTL.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub ephemeral: bool,
 }
 
 /// What a session is doing, as the kernel sees it: the first that holds, in

@@ -6809,3 +6809,50 @@ async fn a_held_decision_waits_for_the_answer() {
     assert_eq!(done["method"], "turn.done", "{done}");
     assert_eq!(tool_result(&kernel, &branch), "answered \"yes\"");
 }
+
+#[tokio::test]
+async fn ephemeral_session_skips_title_model_and_stays_out_of_lists_and_decisions() {
+    let (kernel, llm, _, _) = setup(
+        vec![],
+        vec![
+            LlmResponse::text("ephemeral answer"),
+            LlmResponse::text("should not be used as title"),
+        ],
+    )
+    .await;
+    *llm.titles.lock().unwrap() = rumu_core::Titles::Model;
+    let mut rx = kernel.tap_pushes();
+
+    let (info, branch) = kernel
+        .create_ephemeral_session(SessionRoot {
+            assistant: "assistant".into(),
+            mounts: vec![],
+        })
+        .await
+        .unwrap();
+    assert!(info.ephemeral);
+    assert_eq!(kernel.list_sessions().unwrap().len(), 1);
+    assert!(kernel.get_session(&info.id).unwrap().unwrap().ephemeral);
+
+    kernel
+        .prompt(&branch.id, Content::text("quick question xyzzy"))
+        .await
+        .unwrap();
+    let (done, _) = collect_turn(&mut rx, &branch.id.0).await;
+    assert_eq!(done["method"], "turn.done", "{done}");
+
+    // Give any stray title task a chance to run; only the main turn should have
+    // hit the LLM, and the truncated prompt title should still be set.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(llm.projections().len(), 1);
+    let updated = kernel.get_session(&info.id).unwrap().unwrap();
+    assert_eq!(updated.title, "quick question xyzzy");
+    assert_eq!(updated.title_by, rumu_core::TitleBy::Auto);
+
+    // Omitted from history search too.
+    assert!(kernel.search_history("xyzzy", 10).unwrap().hits.is_empty());
+
+    // Idle reaping deletes it.
+    assert_eq!(kernel.reap_idle_ephemeral(Duration::ZERO), 1);
+    assert!(kernel.get_session(&info.id).unwrap().is_none());
+}

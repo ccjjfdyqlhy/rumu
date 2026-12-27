@@ -67,10 +67,13 @@ export async function moveSession(
   project: string | null,
   declineAuto = false,
 ): Promise<void> {
-  const entry = state.sessions.find((s) => s.id === session)
+  const entry =
+    state.sessions.find((s) => s.id === session) ??
+    state.ephemeralSessions.find((s) => s.id === session) ??
+    (state.session?.id === session ? state.session : undefined)
   const before = entry?.project
   // The move's own markers are nothing new to the user who made it.
-  const seen = !!entry && !isUnseen(entry)
+  const seen = !!entry && !entry.ephemeral && !isUnseen(entry)
   setSessionProject(session, project)
   try {
     await rumu.request('session.move', {
@@ -86,10 +89,16 @@ export async function moveSession(
 }
 
 function setSessionProject(session: SessionId, project: string | null): void {
-  const entry = state.sessions.find((s) => s.id === session)
-  if (!entry) return
-  if (project) entry.project = project
-  else delete entry.project
+  const targets = [
+    state.sessions.find((s) => s.id === session),
+    state.ephemeralSessions.find((s) => s.id === session),
+    state.session?.id === session ? state.session : undefined,
+  ]
+  for (const entry of targets) {
+    if (!entry) continue
+    if (project) entry.project = project
+    else delete entry.project
+  }
 }
 
 // ---- promote session to project ----
@@ -126,6 +135,7 @@ export function clearPendingPromote(): void {
 
 const pickedProject = ref<string | null>(null)
 const pickedAssistant = ref<string | null>(null)
+const pickedEphemeral = ref(false)
 
 function defaultAssistantId(): string {
   return state.assistants.find((a) => a.default)?.id ?? ''
@@ -143,6 +153,9 @@ export const landingAssistant = computed<string>(() => {
   return state.assistants.some((a) => a.id === wanted) ? wanted : defaultAssistantId()
 })
 
+/** Whether the next session started from the landing page is ephemeral. */
+export const landingEphemeral = computed<boolean>(() => pickedEphemeral.value)
+
 export function chooseLandingProject(project: string | null): void {
   pickedProject.value = project
 }
@@ -151,10 +164,15 @@ export function chooseLandingAssistant(assistant: string | null): void {
   pickedAssistant.value = assistant || null
 }
 
+export function chooseLandingEphemeral(ephemeral: boolean): void {
+  pickedEphemeral.value = ephemeral
+}
+
 /** Reset landing picks back to zero-friction defaults (unassigned + default assistant). */
 export function resetLandingPicks(): void {
   pickedProject.value = null
   pickedAssistant.value = null
+  pickedEphemeral.value = false
 }
 
 // ---- names from folders ----

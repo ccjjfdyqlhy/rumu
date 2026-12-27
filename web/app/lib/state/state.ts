@@ -103,6 +103,15 @@ export interface RetryState {
 
 export const MAX_DELTA_CHARS = 400_000
 
+function loadEphemeralSessions(): SessionInfo[] {
+  try {
+    const raw: unknown = JSON.parse(sessionStorage.getItem('rumu.ephemeralSessions') ?? '[]')
+    return Array.isArray(raw) ? (raw as SessionInfo[]) : []
+  } catch {
+    return []
+  }
+}
+
 const initial = {
   /** The card library page (the open card is the page's item). */
   library: {
@@ -125,6 +134,8 @@ const initial = {
   },
 
   sessions: [] as SessionInfo[],
+  /** Open ephemeral sessions (sessionStorage-backed so refresh preserves tabs). */
+  ephemeralSessions: loadEphemeralSessions(),
   /** The configured assistants (`assistant.list`); exactly one is the default. */
   assistants: [] as Assistant[],
   /** The assistant in view: whose sessions the sidebar lists, whose cards

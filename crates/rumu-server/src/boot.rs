@@ -21,6 +21,9 @@ const BLOB_GC_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long an unreferenced blob survives: an upload stays unreferenced until
 /// the node carrying it is written, and the grace covers that gap.
 const BLOB_GC_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long an idle ephemeral session stays in memory before being reaped
+/// (covers browser tabs left behind without an explicit close).
+const EPHEMERAL_IDLE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// The lock file every process serving a home holds.
 const LOCK_FILE: &str = "lock";
 
@@ -66,6 +69,7 @@ pub async fn boot(home: &Path) -> Result<Booted> {
         &home.join("seen.json"),
         &home.join("cache/session-index"),
     )?);
+    prune_orphan_scratch(&home.join(rumu_plugins::SCRATCH_DIR), &store);
     let blobs = Blobs::in_home(home)?;
     // A fresh home starts with the current directory in a project of its own
     // unless it is $HOME.
@@ -114,7 +118,7 @@ pub async fn boot(home: &Path) -> Result<Booted> {
         Arc::new(move |id| decks.get(id).and_then(|d| d.meta.model))
     });
     settings::spawn_mcp_updates(&settings, &kernel, &mcp);
-    spawn_idle_drop(&store);
+    spawn_idle_drop(&store, &kernel);
     spawn_blob_gc(store, blobs.clone());
     let stale = settings.stale_lists();
     settings::spawn_refresh(&settings, &kernel, settings.catalog_stale(), stale);
@@ -157,17 +161,50 @@ fn spawn_blob_gc(store: Arc<Store>, blobs: Blobs) {
     });
 }
 
+/// Remove `<home>/scratch/<id>` directories whose session is no longer in
+/// `store` (ephemeral sessions from before a crash, or failed deletes).
+fn prune_orphan_scratch(dir: &Path, store: &Store) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let known = store.known_session_ids();
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if known.contains(&rumu_core::SessionId::from(name.as_str())) {
+            continue;
+        }
+        if let Err(e) = std::fs::remove_dir_all(&path) {
+            tracing::warn!(path = %path.display(), error = %e, "removing orphan scratch dir failed");
+        } else {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        info!(removed, "pruned orphan scratch directories");
+    }
+}
+
 /// Let go of the sessions nobody looks at any more, twice in the time one is
-/// kept. Ends with the store.
-fn spawn_idle_drop(store: &Arc<Store>) {
+/// kept, and reap ephemeral sessions idle past [`EPHEMERAL_IDLE_TTL`]. Ends
+/// with the store/kernel.
+fn spawn_idle_drop(store: &Arc<Store>, kernel: &Arc<Kernel>) {
     let store = Arc::downgrade(store);
+    let kernel = Arc::downgrade(kernel);
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(rumu_store::KEEP_IDLE / 2).await;
-            let Some(store) = store.upgrade() else {
+            let (Some(store), Some(kernel)) = (store.upgrade(), kernel.upgrade()) else {
                 return;
             };
             store.drop_idle(rumu_store::KEEP_IDLE);
+            kernel.reap_idle_ephemeral(EPHEMERAL_IDLE_TTL);
         }
     });
 }

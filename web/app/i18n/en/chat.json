@@ -47,7 +47,8 @@
     "assistant": "Assistant",
     "project": "Project",
     "noProject": "No project",
-    "pickAssistant": "Pick an assistant"
+    "pickAssistant": "Pick an assistant",
+    "ephemeral": "Temporary"
   },
   "welcome": "What will you and {assistant} work on today?",
   "composer": {
@@ -95,7 +96,10 @@
     "moveProject": "Move to another project",
     "undoAutoProject": "Undo",
     "undoAutoProjectTitle": "Leave this auto-attached project and keep this conversation unassigned",
-    "promoteToProject": "Turn into project…"
+    "promoteToProject": "Turn into project…",
+    "ephemeral": "Temporary",
+    "persistEphemeral": "Save as permanent session",
+    "endEphemeral": "End temporary session"
   },
   "message": {
     "more": "More",

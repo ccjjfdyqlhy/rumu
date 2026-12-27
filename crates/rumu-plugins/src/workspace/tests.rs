@@ -2142,6 +2142,7 @@ fn staged_session() -> (rumu_core::SessionInfo, Vec<Node>, Vec<rumu_core::Branch
         assistant: crate::testutil::TEST_ASSISTANT.into(),
         project: None,
         status: rumu_core::SessionStatus::Idle,
+        ephemeral: false,
     };
     (info, nodes, vec![main, agent])
 }
@@ -2621,6 +2622,7 @@ async fn session_nodes_show_image_placeholders() {
         assistant: crate::testutil::TEST_ASSISTANT.into(),
         project: None,
         status: rumu_core::SessionStatus::Idle,
+        ephemeral: false,
     };
     let host = session_host(info, nodes, vec![]);
     let cx = host.cx();
@@ -2743,6 +2745,7 @@ fn staged_tree(sid: &str, nodes: Vec<Node>, head: &str) -> std::sync::Arc<FakeRu
         assistant: crate::testutil::TEST_ASSISTANT.into(),
         project: None,
         status: rumu_core::SessionStatus::Idle,
+        ephemeral: false,
     };
     let branch = rumu_core::Branch {
         id: rumu_core::BranchId::from("B"),
@@ -3310,6 +3313,7 @@ fn search_sessions() -> std::sync::Arc<FakeRuntime> {
         assistant: crate::testutil::TEST_ASSISTANT.into(),
         project: None,
         status: rumu_core::SessionStatus::Idle,
+        ephemeral: false,
     };
     let branch = |sid: &str, head: &str| rumu_core::Branch {
         id: rumu_core::BranchId::from("B"),
@@ -3620,6 +3624,7 @@ async fn search_sessions_snippet_cjk_queries() {
         assistant: crate::testutil::TEST_ASSISTANT.into(),
         project: None,
         status: rumu_core::SessionStatus::Idle,
+        ephemeral: false,
     };
     let mk = |nid: &str, at: i64, body: NodeBody| Node {
         id: rumu_core::NodeId::from(nid),
@@ -3712,6 +3717,7 @@ async fn search_skips_tool_results_and_breaks_ties_by_time() {
         assistant: crate::testutil::TEST_ASSISTANT.into(),
         project: None,
         status: rumu_core::SessionStatus::Idle,
+        ephemeral: false,
     };
     let mk = |nid: &str, at: i64, body: NodeBody| Node {
         id: rumu_core::NodeId::from(nid),
@@ -5677,6 +5683,7 @@ async fn project_session_visibility_respects_private_decks() {
         assistant: assistant.into(),
         project: project.map(str::to_owned),
         status: rumu_core::SessionStatus::Idle,
+        ephemeral: false,
     };
     let pub_proj = session(
         "01SPROJECTSESSION000000000000",

@@ -1237,6 +1237,7 @@ mod tests {
             assistant: crate::testutil::TEST_ASSISTANT.into(),
             project: None,
             status: rumu_core::SessionStatus::Idle,
+            ephemeral: false,
         };
         let row = Branch {
             id: branch.clone(),

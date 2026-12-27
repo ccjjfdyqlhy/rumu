@@ -19,6 +19,7 @@ import {
   keepTab,
   markUnread,
   openSession,
+  persistSession,
   state,
 } from '../../lib/store'
 import { layout } from '../../lib/layout'
@@ -30,11 +31,11 @@ import SessionDot from '../ui/SessionDot.vue'
 
 const sessions = computed(() => allSessions(state.sessions))
 
-/** The tabs whose sessions this page knows (another machine's, once its
- *  list is in). */
+/** The tabs whose sessions this page knows (another machine's once its list
+ *  is in, plus open ephemeral sessions). */
 const open = computed(() =>
   tabs.ids.flatMap((id) => {
-    const s = sessions.value.find((x) => x.id === id)
+    const s = sessions.value.find((x) => x.id === id) ?? state.ephemeralSessions.find((x) => x.id === id)
     return s ? [s] : []
   }),
 )
@@ -83,8 +84,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             @contextmenu.prevent="toggle"
           >
             <SessionDot :session="s" />
+            <Icon v-if="s.ephemeral" name="ephemeral" :size="13" class="flex-none text-brand-strong" />
             <span class="min-w-0 flex-1 truncate" :class="s.id === tabs.preview && 'italic'">{{
-              s.title || t('common.untitled')
+              s.title || (s.ephemeral ? t('chat.header.ephemeral') : t('common.untitled'))
             }}</span>
             <button
               type="button"
@@ -100,7 +102,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         </template>
         <template #default="{ close }">
           <button
-            v-if="!isUnseen(s)"
+            v-if="s.ephemeral"
+            type="button"
+            role="menuitem"
+            class="menu-item"
+            @click="(close(), persistSession(s.id))"
+          >
+            {{ t('chat.header.persistEphemeral') }}
+          </button>
+          <button
+            v-if="!s.ephemeral && !isUnseen(s)"
             type="button"
             role="menuitem"
             class="menu-item"

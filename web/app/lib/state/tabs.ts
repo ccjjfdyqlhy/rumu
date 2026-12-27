@@ -32,6 +32,7 @@ export const tabStates: Record<SessionId, TabState> = {}
 const KEY = 'rumu.tabs'
 const RECENT_KEY = 'rumu.recent'
 const PREVIEW_KEY = 'rumu.tabs.preview'
+const EPHEMERAL_KEY = 'rumu.tabs.ephemeral'
 
 /** How many lately opened sessions are remembered. */
 const RECENT = 20
@@ -39,24 +40,55 @@ const RECENT = 20
 /** How many tabs stay open before settled ones close by themselves. */
 export const MAX_TABS = 8
 
-function load(key: string): SessionId[] {
+function load(key: string, storage: Storage = localStorage): SessionId[] {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
+    const stored: unknown = JSON.parse(storage.getItem(key) ?? '[]')
     return Array.isArray(stored) ? stored.filter((x): x is string => typeof x === 'string') : []
   } catch {
     return []
   }
 }
 
+/** Ephemeral tabs live in sessionStorage only: they survive a page refresh in
+ *  this browser tab, vanish when the browser tab closes, and never leak into
+ *  localStorage or recent. */
+const ephemeralTabs = new Set<SessionId>(load(EPHEMERAL_KEY, sessionStorage))
+
+function savePersistedTabs(ids: SessionId[]): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(ids.filter((id) => !ephemeralTabs.has(id))))
+  } catch {
+    // storage full or blocked
+  }
+}
+
+function saveEphemeralTabs(): void {
+  try {
+    const list = [...ephemeralTabs].filter((id) => tabs.ids.includes(id))
+    if (list.length) sessionStorage.setItem(EPHEMERAL_KEY, JSON.stringify(list))
+    else sessionStorage.removeItem(EPHEMERAL_KEY)
+  } catch {
+    // storage full or blocked
+  }
+}
+
+const initialIds = load(KEY)
+for (const id of ephemeralTabs) {
+  if (!initialIds.includes(id)) initialIds.push(id)
+}
+
 export const tabs = reactive<{ ids: SessionId[]; recent: SessionId[]; preview: SessionId | null }>({
-  ids: load(KEY),
+  ids: initialIds,
   recent: load(RECENT_KEY),
   preview: localStorage.getItem(PREVIEW_KEY),
 })
 
 watch(
   () => tabs.ids,
-  (ids) => localStorage.setItem(KEY, JSON.stringify(ids)),
+  (ids) => {
+    savePersistedTabs(ids)
+    saveEphemeralTabs()
+  },
   { deep: true },
 )
 watch(
@@ -71,21 +103,33 @@ watch(
 
 /** Open `id`'s tab, right of `after`'s (at the end when that has none),
  *  and put it first among the lately opened. Unless `keep`, a new tab is
- *  the preview, in place of the one before. */
-export function addTab(id: SessionId, after: SessionId | null, keep: boolean): void {
-  tabs.recent = [id, ...tabs.recent.filter((x) => x !== id)].slice(0, RECENT)
+ *  the preview, in place of the one before. Ephemeral tabs stay out of
+ *  `recent` and `localStorage`. */
+export function addTab(id: SessionId, after: SessionId | null, keep: boolean, ephemeral = false): void {
+  if (ephemeral) ephemeralTabs.add(id)
+  else tabs.recent = [id, ...tabs.recent.filter((x) => x !== id)].slice(0, RECENT)
   if (tabs.ids.includes(id)) {
-    if (keep) keepTab(id)
+    if (keep || ephemeral) keepTab(id)
+    if (ephemeral) saveEphemeralTabs()
     return
   }
   const afterAt = after ? tabs.ids.indexOf(after) : -1
   let at = afterAt < 0 ? tabs.ids.length : afterAt + 1
-  if (!keep && tabs.preview && tabs.ids.includes(tabs.preview)) {
+  if (!keep && !ephemeral && tabs.preview && tabs.ids.includes(tabs.preview)) {
     if (tabs.ids.indexOf(tabs.preview) < at) at--
     dropTab(tabs.preview)
   }
   tabs.ids.splice(at, 0, id)
-  if (!keep) tabs.preview = id
+  if (!keep && !ephemeral) tabs.preview = id
+  if (ephemeral) saveEphemeralTabs()
+}
+
+/** Promote an ephemeral tab to a normal persisted tab. */
+export function promoteTab(id: SessionId): void {
+  if (!ephemeralTabs.delete(id)) return
+  tabs.recent = [id, ...tabs.recent.filter((x) => x !== id)].slice(0, RECENT)
+  savePersistedTabs(tabs.ids)
+  saveEphemeralTabs()
 }
 
 /** Keep `id`'s tab: no longer the preview. */
@@ -96,19 +140,24 @@ export function keepTab(id: SessionId): void {
 /** Take `id`'s tab off; the tab now in its place (else the one before it),
  *  for a closed tab that was in view. */
 export function dropTab(id: SessionId): SessionId | null {
+  ephemeralTabs.delete(id)
   const at = tabs.ids.indexOf(id)
-  if (at < 0) return null
+  if (at < 0) {
+    saveEphemeralTabs()
+    return null
+  }
   tabs.ids.splice(at, 1)
   if (tabs.preview === id) tabs.preview = null
   delete tabStates[id]
   rememberPlace(id, null)
+  saveEphemeralTabs()
   return tabs.ids[at] ?? tabs.ids[at - 1] ?? null
 }
 
 /** Keep only the tabs (and lately opened) of sessions that still exist. */
 export function pruneTabs(sessions: SessionInfo[]): void {
   const known = new Set(sessions.map((s) => s.id))
-  const kept = tabs.ids.filter((id) => known.has(id))
+  const kept = tabs.ids.filter((id) => known.has(id) || ephemeralTabs.has(id))
   if (kept.length !== tabs.ids.length) tabs.ids = kept
   const recent = tabs.recent.filter((id) => known.has(id))
   if (recent.length !== tabs.recent.length) tabs.recent = recent
