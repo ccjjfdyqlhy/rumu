@@ -7,6 +7,7 @@ mod boot;
 mod cli;
 #[cfg(unix)]
 mod login_env;
+mod print;
 mod remote;
 mod settings;
 mod window;
@@ -40,6 +41,9 @@ fn main() -> Result<()> {
     if let Some(code) = cli::try_run(&args) {
         std::process::exit(code);
     }
+    if let Some(code) = print::try_run(&args) {
+        std::process::exit(code);
+    }
     let acp = match args.first().map(String::as_str) {
         None => false,
         Some("acp") => true,
@@ -48,13 +52,13 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Some("-h" | "--help") => {
-            println!("usage: rumu [acp | read | list | search | --version]");
+            println!("usage: rumu [-p [prompt] | acp | read | list | search | --version]");
             return Ok(());
         }
         #[cfg(unix)]
         Some(login_env::PRINT_ARG) => return Ok(login_env::print()?),
         Some(other) => bail!(
-            "unknown command `{other}` (usage: rumu [acp | read | list | search | --version])"
+            "unknown command `{other}` (usage: rumu [-p [prompt] | acp | read | list | search | --version])"
         ),
     };
     // Before the runtime starts its threads: this sets environment variables.
