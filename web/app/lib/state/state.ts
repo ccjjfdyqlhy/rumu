@@ -154,6 +154,12 @@ const initial = {
   /** The boot request is still opening the session the address names. The
    *  landing pane holds back rather than flashing before it arrives. */
   booting: false,
+  /** Session currently being opened (`openSession` in flight): tabs and the
+   *  sidebar highlight it at once, before its tree arrives. */
+  opening: null as SessionId | null,
+  /** The open in progress is crossing machines or taking long enough that the
+   *  sheet shows its loading mark instead of the previous session. */
+  loadingSession: false,
   /** How the open session is shown (mirrored in the address). */
   view: 'chat' as SessionView,
   /** The replies the stats view narrows to; null for the whole path. */

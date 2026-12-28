@@ -284,6 +284,12 @@ export function switchMachine(name: MachineName): Promise<void> {
   const m = machineState(name)
   if (name && (!m || !compatible(m))) return Promise.resolve()
   const left = machines.current
+  const prev = machineState(left)
+  if (prev && (state.sessions.length || state.projects.length || state.assistants.length)) {
+    prev.sessions = [...state.sessions]
+    prev.projects = [...state.projects]
+    prev.assistants = [...state.assistants]
+  }
   machines.current = name
   machines.switching = true
   // Until its own lists come in, the machine's light ones stand in, so its

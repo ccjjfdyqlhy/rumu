@@ -6,6 +6,7 @@
 // new project.
 import { computed } from 'vue'
 import { t } from '../../i18n'
+import { allSessions, machineOf, namesOf } from '../../lib/machines'
 import { moveSession, startPromoteSession, state } from '../../lib/store'
 import { openPage } from '../../lib/router'
 import ProjectSeal from '../brand/ProjectSeal.vue'
@@ -13,12 +14,30 @@ import Icon from '../ui/Icon.vue'
 import Popover from '../ui/Popover.vue'
 import ProjectChoices from './ProjectChoices.vue'
 
-/** The session as the list has it: a move shows before its push. */
-const info = computed(() => state.sessions.find((s) => s.id === state.sessionId) ?? state.session)
+/** The session as the list has it: a move shows before its push, and while
+ *  switching into another session the chip reflects the incoming one. */
+const info = computed(() => {
+  if (state.loadingSession && state.opening) {
+    return (
+      allSessions(state.sessions).find((s) => s.id === state.opening) ??
+      state.ephemeralSessions.find((s) => s.id === state.opening) ??
+      null
+    )
+  }
+  return state.sessions.find((s) => s.id === state.sessionId) ?? state.session
+})
 const id = computed(() => info.value?.project ?? null)
-const project = computed(() => state.projects.find((p) => p.id === id.value) ?? null)
+const project = computed(() => {
+  if (!id.value) return null
+  const m = info.value ? machineOf(info.value.id) : undefined
+  const list = m !== undefined ? namesOf(m).projects : state.projects
+  return list.find((p) => p.id === id.value) ?? state.projects.find((p) => p.id === id.value) ?? null
+})
 const autoAttached = computed(
-  () => !!id.value && !!state.pathState?.mounts.some((m) => m.project && m.auto && m.deck === id.value),
+  () =>
+    !state.loadingSession &&
+    !!id.value &&
+    !!state.pathState?.mounts.some((m) => m.project && m.auto && m.deck === id.value),
 )
 
 function pick(to: string | null, close: () => void): void {

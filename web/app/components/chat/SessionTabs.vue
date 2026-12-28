@@ -6,9 +6,9 @@
 // gutter: flush tabs read the tinted one as the sheet's own colour. The
 // preview tab (a session only looked at) has its title in italics; a double
 // click keeps it. A middle click or × closes a tab, a right click opens its
-// menu, and + starts a new session. Alt+1…9 picks a tab, Alt+W closes the one in
-// view.
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+// menu, and + starts a new session. Alt+1…9 picks a tab, Alt+[/] cycles
+// through tabs, and Alt+W closes the one in view.
+import { computed, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { t } from '../../i18n'
 import {
   closeOtherTabs,
@@ -29,6 +29,9 @@ import Icon from '../ui/Icon.vue'
 import Popover from '../ui/Popover.vue'
 import SessionDot from '../ui/SessionDot.vue'
 
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+const closeKey = isMac ? '⌥W' : 'Alt+W'
+
 const sessions = computed(() => allSessions(state.sessions))
 
 /** The tabs whose sessions this page knows (another machine's once its list
@@ -40,13 +43,43 @@ const open = computed(() =>
   }),
 )
 
-const current = computed(() => (state.page ? null : state.sessionId))
+const current = computed(() => (state.page ? null : (state.opening ?? state.sessionId)))
+
+const tabEls = new Map<string, HTMLElement>()
+function tabRef(id: string) {
+  return (el: unknown) => {
+    if (el instanceof HTMLElement) tabEls.set(id, el)
+    else tabEls.delete(id)
+  }
+}
+
+watch(current, (id) => {
+  if (!id) return
+  void nextTick(() => tabEls.get(id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+})
+
+function cycleTab(step: -1 | 1): void {
+  const list = open.value
+  if (!list.length) return
+  const anchor = current.value ?? state.opening ?? state.sessionId
+  const at = anchor ? list.findIndex((s) => s.id === anchor) : -1
+  const next = at < 0 ? list[step > 0 ? 0 : list.length - 1] : list[(at + step + list.length) % list.length]
+  if (next && next.id !== current.value) void openSession(next.id)
+}
 
 function onKey(e: KeyboardEvent): void {
+  if (e.defaultPrevented || e.isComposing) return
   if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !layout.wide) return
-  if (e.code === 'KeyW' && state.sessionId) {
+  if (document.querySelector('[aria-modal="true"], dialog[open]')) return
+  if (e.code === 'KeyW' && current.value) {
     e.preventDefault()
-    closeTab(state.sessionId)
+    closeTab(current.value)
+  } else if (e.code === 'BracketLeft' && open.value.length) {
+    e.preventDefault()
+    cycleTab(-1)
+  } else if (e.code === 'BracketRight' && open.value.length) {
+    e.preventDefault()
+    cycleTab(1)
   } else if (/^Digit[1-9]$/.test(e.code)) {
     const s = open.value[Number(e.code.slice(5)) - 1]
     if (!s) return
@@ -65,7 +98,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     class="flex flex-none items-center gap-0.5 overflow-x-auto border-b border-line-soft px-3 py-1.5 [scrollbar-width:none]"
     :aria-label="t('chat.tabs.label')"
   >
-    <div v-for="s in open" :key="s.id" class="flex min-w-24 flex-[0_1_13rem]">
+    <div v-for="s in open" :key="s.id" :ref="tabRef(s.id)" class="flex min-w-24 flex-[0_1_13rem]">
       <Popover :label="t('chat.tabs.menu')" placement="bottom-start" menu role="menu" block>
         <template #trigger="{ toggle }">
           <div
@@ -92,7 +125,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
               type="button"
               class="icon-btn size-5 flex-none"
               :class="s.id === current ? '' : 'pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100'"
-              :title="t('chat.tabs.close')"
+              :title="s.id === current ? `${t('chat.tabs.close')} (${closeKey})` : t('chat.tabs.close')"
               :aria-label="t('chat.tabs.close')"
               @click.stop="closeTab(s.id)"
             >
@@ -120,7 +153,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             {{ t('chat.tabs.markUnread') }}
           </button>
           <button type="button" role="menuitem" class="menu-item" @click="(close(), closeTab(s.id))">
-            {{ t('chat.tabs.close') }}
+            <span class="flex-1">{{ t('chat.tabs.close') }}</span>
+            <kbd v-if="s.id === current" class="font-mono text-micro text-ink-3">{{ closeKey }}</kbd>
           </button>
           <button type="button" role="menuitem" class="menu-item" @click="(close(), closeOtherTabs(s.id))">
             {{ t('chat.tabs.closeOthers') }}

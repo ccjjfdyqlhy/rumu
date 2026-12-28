@@ -37,6 +37,7 @@ import {
 } from '../../lib/store'
 import { layout, toggleSidebar } from '../../lib/layout'
 import { openArtifact } from '../../lib/artifacts'
+import { allSessions, machineLabel, machineOf, multiMachine, namesOf } from '../../lib/machines'
 import { openPanelOf } from '../../lib/plugins'
 import { SIDE_SHEET } from '../../lib/motion'
 import { openPage } from '../../lib/router'
@@ -69,6 +70,7 @@ const SIDE =
 /** What the side pane shows, if anything: an artifact first, then a
  *  sub-agent, a background task's output, a plugin's panel. */
 const side = computed(() => {
+  if (state.loadingSession) return null
   if (state.sessionId && openArtifact.value) return 'artifact'
   if (state.agentView && state.branches[state.agentView]) return 'agent'
   if (state.taskDetail && state.tasks[state.taskDetail]) return 'task'
@@ -76,16 +78,47 @@ const side = computed(() => {
   return null
 })
 
-/** The open session's assistant, by name. */
+/** The session the header describes: once the sheet has switched into its
+ *  loading state, show the incoming session's own metadata rather than the
+ *  one being left. */
+const headerSession = computed(() => {
+  if (state.loadingSession && state.opening) {
+    return (
+      allSessions(state.sessions).find((s) => s.id === state.opening) ??
+      state.ephemeralSessions.find((s) => s.id === state.opening) ??
+      null
+    )
+  }
+  return state.session
+})
+
+const headerSessionId = computed(() =>
+  state.loadingSession && state.opening ? state.opening : state.sessionId,
+)
+
+const showHeader = computed(() => !!(state.sessionId || (state.loadingSession && headerSession.value)))
+
+/** The shown session's assistant, resolved against its own machine's roster
+ *  so switching machines never turns the chip into a raw id. */
 const scope = computed(() => {
-  const s = state.session
+  const s = headerSession.value
   if (!s) return null
-  const assistant = state.assistants.find((a) => a.id === s.assistant)
+  const m = machineOf(s.id)
+  const roster = m !== undefined ? namesOf(m).assistants : state.assistants
+  const assistant =
+    roster.find((a) => a.id === s.assistant) ?? state.assistants.find((a) => a.id === s.assistant)
   return {
     assistant: s.assistant,
     assistantName: assistant?.name ?? s.assistant.slice(0, 8),
     cat: assistantCat(assistant ?? { id: s.assistant }),
   }
+})
+
+/** The machine a cross-machine load is fetching from (multi-machine only). */
+const loadingMachine = computed(() => {
+  if (!multiMachine.value || !state.opening) return null
+  const m = machineOf(state.opening)
+  return m !== undefined ? machineLabel(m) : null
 })
 </script>
 
@@ -105,11 +138,11 @@ const scope = computed(() => {
       <div class="flex min-h-0 min-w-0 flex-1 flex-col">
         <header
           class="flex-none"
-          :class="state.sessionId ? 'border-b border-line-soft px-4 sm:px-6' : 'px-4 lg:px-3'"
+          :class="showHeader ? 'border-b border-line-soft px-4 sm:px-6' : 'px-4 lg:px-3'"
         >
           <div
             class="flex items-center gap-2"
-            :class="state.sessionId ? 'min-h-14 lg:hidden' : 'min-h-16 lg:min-h-0 lg:pt-3'"
+            :class="showHeader ? 'min-h-14 lg:hidden' : 'min-h-16 lg:min-h-0 lg:pt-3'"
           >
             <!-- the sessions sidebar is a drawer below lg -->
             <button
@@ -129,16 +162,16 @@ const scope = computed(() => {
               leave-to-class="opacity-0"
             >
               <span
-                :key="state.sessionId ?? ''"
+                :key="headerSessionId ?? ''"
                 class="min-w-0 truncate text-title font-bold lg:hidden"
-                :title="state.session?.title"
+                :title="headerSession?.title"
               >
-                {{ state.session?.title || (state.sessionId ? t('common.untitled') : '') }}
+                {{ headerSession?.title || (headerSessionId ? t('common.untitled') : '') }}
               </span>
             </Transition>
             <span class="ml-auto flex min-w-0 flex-none items-center gap-2">
               <button
-                v-if="!state.sessionId && !state.booting"
+                v-if="!showHeader && !state.booting"
                 type="button"
                 class="inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-meta font-semibold transition-colors"
                 :class="
@@ -159,7 +192,7 @@ const scope = computed(() => {
                 leave-to-class="opacity-0"
               >
                 <span
-                  v-if="isBusy"
+                  v-if="isBusy && !state.loadingSession"
                   class="mr-1 inline-flex items-center gap-2 text-micro font-semibold text-brand-strong lg:hidden"
                 >
                   <span class="dot-live size-1.5 rounded-full bg-brand" />
@@ -168,11 +201,15 @@ const scope = computed(() => {
               </Transition>
             </span>
           </div>
-          <div v-if="state.sessionId" class="flex gap-4 lg:h-9.75 lg:items-end">
+          <div
+            v-if="showHeader"
+            class="flex gap-4 transition-opacity duration-150 lg:h-9.75 lg:items-end"
+            :class="state.loadingSession && 'pointer-events-none opacity-60'"
+          >
             <ViewTabs class="flex-none" />
             <span class="ml-auto flex min-w-0 items-center gap-1.5 pb-1.5">
               <Popover
-                v-if="state.session?.ephemeral"
+                v-if="headerSession?.ephemeral"
                 :label="t('chat.header.ephemeral')"
                 placement="bottom-end"
                 menu
@@ -195,7 +232,7 @@ const scope = computed(() => {
                     type="button"
                     role="menuitem"
                     class="menu-item"
-                    @click="(close(), persistSession(state.sessionId))"
+                    @click="(close(), headerSessionId && persistSession(headerSessionId))"
                   >
                     {{ t('chat.header.persistEphemeral') }}
                   </button>
@@ -203,7 +240,7 @@ const scope = computed(() => {
                     type="button"
                     role="menuitem"
                     class="menu-item-danger"
-                    @click="(close(), closeTab(state.sessionId))"
+                    @click="(close(), headerSessionId && closeTab(headerSessionId))"
                   >
                     {{ t('chat.header.endEphemeral') }}
                   </button>
@@ -229,12 +266,12 @@ const scope = computed(() => {
           mode="out-in"
           enter-active-class="transition duration-300 ease-soft"
           enter-from-class="translate-y-2 opacity-0"
-          leave-active-class="transition duration-150 ease-soft"
+          leave-active-class="pointer-events-none transition duration-150 ease-soft"
           leave-to-class="-translate-y-1 opacity-0"
         >
           <!-- landing: the composer is the one thing to touch -->
           <div
-            v-if="!state.sessionId && !state.booting"
+            v-if="!state.sessionId && !state.booting && !state.loadingSession"
             key="landing"
             class="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-3 pt-1 pb-3 sm:justify-center sm:px-4 sm:pb-10"
           >
@@ -247,15 +284,21 @@ const scope = computed(() => {
             </div>
           </div>
 
-          <!-- booting straight into a session (a refresh on `/s/<id>`): hold the
-           sheet with a quietly breathing wordmark rather than flashing the
-           landing page while the tree loads -->
+          <!-- booting straight into a session (a refresh on `/s/<id>`) or
+           switching into one across machines / over a slow link: hold the
+           sheet with a quietly breathing wordmark rather than leaving the
+           previous session around with mismatched scope -->
           <div
-            v-else-if="!state.sessionId"
-            key="booting"
-            class="flex min-h-0 flex-1 items-center justify-center"
+            v-else-if="!state.sessionId || state.loadingSession"
+            key="loading"
+            class="flex min-h-0 flex-1 flex-col items-center justify-center gap-3"
           >
             <RumuMark :height="30" live :offline="!connected" />
+            <span v-if="loadingMachine" class="inline-flex items-center gap-1.5 text-meta text-ink-3">
+              <Icon name="machine" :size="13" />
+              <span>{{ loadingMachine }}</span>
+              <span v-if="!connected">· {{ t('chat.sidebar.machineOffline') }}</span>
+            </span>
           </div>
 
           <!-- the open session: its view + the composer at the foot of the sheet -->

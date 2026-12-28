@@ -38,6 +38,7 @@ import {
   multiMachine,
   rememberMachine,
   switchMachine,
+  type MachineName,
 } from '../machines'
 import { typedText } from '../attachments'
 import { currentPick, models } from './models'
@@ -258,6 +259,18 @@ export type OpenHistory = 'push' | 'replace' | 'none'
 /** Latest open request; a slower earlier one is dropped, not applied. */
 let openSeq = 0
 
+/** Delay before showing the sheet's loading state on a same-machine switch,
+ *  so quick local switches never flash a spinner. */
+const LOADING_DELAY_MS = 120
+let loadingTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearOpening(): void {
+  clearTimeout(loadingTimer)
+  loadingTimer = undefined
+  state.opening = null
+  state.loadingSession = false
+}
+
 /** Take only the pushes about session `id` (`null`: none); the lists and
  *  pending decisions come regardless. Sent before the tree is fetched, so
  *  the stream joins the tree's snapshot without a gap. */
@@ -272,12 +285,31 @@ export async function openSession(
   opts: { history?: OpenHistory; keep?: boolean } = {},
 ): Promise<boolean> {
   const seq = ++openSeq
+  clearTimeout(loadingTimer)
+  loadingTimer = undefined
+  const switching = id !== state.sessionId || state.opening !== null
+  if (switching) {
+    state.opening = id
+    if (opts.history !== 'none' && state.page) state.page = null
+    if (!state.loadingSession) {
+      loadingTimer = setTimeout(() => {
+        if (seq === openSeq) state.loadingSession = true
+      }, LOADING_DELAY_MS)
+    }
+  }
+  let switchedFrom: MachineName | null = null
   // On another machine: show that one first (its connection comes up and
   // the store re-reads its lists), then open the session there.
   if (multiMachine.value) {
     const where = await locate(id)
     if (seq !== openSeq) return false
     if (where !== null && where !== machines.current) {
+      switchedFrom = machines.current
+      if (switching) {
+        clearTimeout(loadingTimer)
+        loadingTimer = undefined
+        state.loadingSession = true
+      }
       await switchMachine(where)
       if (seq !== openSeq) return false
     }
@@ -309,6 +341,7 @@ export async function openSession(
     )
     trimTabs(settledTab(tree.session.id))
     keptUnread = null
+    clearOpening()
     state.sessionId = tree.session.id
     noteOpened(tree.session.id)
     viewAssistant(tree.session.assistant)
@@ -335,7 +368,16 @@ export async function openSession(
     }
     return true
   } catch (err) {
-    if (seq === openSeq) watchSession(state.sessionId)
+    if (seq === openSeq) {
+      clearOpening()
+      if (switchedFrom !== null && state.sessionId) {
+        void switchMachine(switchedFrom).then(() => {
+          if (seq === openSeq) watchSession(state.sessionId)
+        })
+      } else {
+        watchSession(state.sessionId)
+      }
+    }
     toast('error', t('errors.loadingSession'), (err as Error).message)
     return false
   }
@@ -404,7 +446,7 @@ export function closeTab(id: SessionId): void {
   const ephemeral = isEphemeral(id)
   const next = dropTab(id)
   if (ephemeral) discardEphemeral(id)
-  if (id !== state.sessionId) return
+  if (id !== state.sessionId && id !== state.opening) return
   if (next) void openSession(next)
   else goHome()
 }
@@ -416,7 +458,7 @@ export function closeOtherTabs(id: SessionId): void {
     dropTab(other)
     if (ephemeral) discardEphemeral(other)
   }
-  if (id !== state.sessionId) void openSession(id)
+  if (id !== state.sessionId || state.opening !== null) void openSession(id)
 }
 
 /** Whether a tab may close without being missed: its session has nothing
@@ -486,6 +528,7 @@ export function showStats(range: StatsRange | null, agent: BranchId | null = nul
 export function closeSession(): void {
   if (state.sessionId) leaveTab(state.sessionId)
   openSeq++ // drop any in-flight open
+  clearOpening()
   state.booting = false // and any boot into a session URL still pending
   state.view = 'chat'
   state.statsRange = null

@@ -94,8 +94,12 @@ function page(name: Page): void {
 /** The page open in the chat's place, which its entry here marks. */
 const onPage = computed(() => (state.page ? sheetOf(state.page.page) : null))
 
+/** The session highlighted as active: the one being opened if a switch is
+ *  in flight, else the one already on screen. */
+const activeSession = computed(() => state.opening ?? state.sessionId)
+
 /** The landing page is in view: its new session is the current row. */
-const onLanding = computed(() => !state.sessionId && !state.page)
+const onLanding = computed(() => !activeSession.value && !state.page)
 
 /** An entry under the wordmark: a sheet of paper while its page is open. */
 function navTone(name: Page | null): string[] {
@@ -111,7 +115,7 @@ function navTone(name: Page | null): string[] {
  *  keep with a middle or Ctrl/⌘ click, or by picking it again while it is
  *  in view. */
 function pickSession(id: string, e: MouseEvent): void {
-  const again = id === state.sessionId && !state.page
+  const again = (id === state.sessionId || id === state.opening) && !state.page
   openSession(id, { keep: again || e.button === 1 || e.ctrlKey || e.metaKey })
   layout.sidebarOpen = false
 }
@@ -972,7 +976,7 @@ const otherLocale = computed<Locale>(
               :draggable="here(row.s) && renaming?.id !== row.s.id"
               class="group relative flex w-full min-w-0 items-center rounded-control border text-left text-secondary transition-[background-color,border-color,color,box-shadow] duration-200 has-[[aria-expanded=true]]:bg-surface-2/60 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand/25"
               :class="
-                row.s.id === state.sessionId && !state.page
+                row.s.id === activeSession && !state.page
                   ? 'border-line bg-surface-2 font-bold text-ink shadow-soft'
                   : 'border-transparent text-ink-2 hover:bg-surface-2/60 hover:text-ink'
               "
@@ -995,7 +999,7 @@ const otherLocale = computed<Locale>(
               <button
                 v-else
                 class="flex min-w-0 flex-1 flex-col py-2 pr-2.5 pl-2 text-left outline-none pointer-coarse:pr-10"
-                :aria-current="row.s.id === state.sessionId && !state.page ? 'page' : undefined"
+                :aria-current="row.s.id === activeSession && !state.page ? 'page' : undefined"
                 @click="pickSession(row.s.id, $event)"
                 @auxclick="$event.button === 1 && pickSession(row.s.id, $event)"
                 @mousedown.middle.prevent
