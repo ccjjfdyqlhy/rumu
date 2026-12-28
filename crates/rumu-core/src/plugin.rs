@@ -578,6 +578,19 @@ pub trait History: Send + Sync {
     fn indexed_nodes(&self, session: &SessionId) -> Result<Vec<String>>;
 }
 
+/// How well a [`HistoryHit`] matched the query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryMatch {
+    /// Part of the query's units matched.
+    #[default]
+    Part,
+    /// Every whitespace-separated word matched.
+    Words,
+    /// The whole query matched as written.
+    Phrase,
+}
+
 /// One node a [`History::search`] found.
 #[derive(Debug, Clone)]
 pub struct HistoryHit {
@@ -590,6 +603,8 @@ pub struct HistoryHit {
     pub snippet: String,
     /// What of the query matched, lowercased: what to mark in the snippet.
     pub terms: Vec<String>,
+    /// How well the node matched the query.
+    pub matched: HistoryMatch,
 }
 
 /// What a [`History::search`] found.

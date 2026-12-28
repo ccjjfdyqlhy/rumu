@@ -32,13 +32,52 @@ import SessionDot from '../ui/SessionDot.vue'
 import ProjectSeal from '../brand/ProjectSeal.vue'
 import AssistantAvatar from '../brand/AssistantAvatar.vue'
 
+type HitMatch = 'phrase' | 'words' | 'part'
+
 interface Hit {
   session: string
   node: string
+  at?: number
   snippet: string
   /** what of the query matched, to mark in the snippet (an older machine
    *  does not say) */
   terms?: string[]
+  /** how well the node matched (an older machine does not say) */
+  match?: HitMatch
+}
+
+const MATCH_TIER: Record<HitMatch, number> = { part: 0, words: 1, phrase: 2 }
+const MESSAGE_LIMIT = 12
+
+/** Match tier of a message hit: explicit from the server, or inferred from
+ *  `terms` for an older machine that does not send `match`. */
+function hitTier(hit: Hit, queryWords: string[]): number {
+  if (hit.match && hit.match in MATCH_TIER) return MATCH_TIER[hit.match]
+  const terms = hit.terms
+  if (!terms?.length || !queryWords.length) return 0
+  if (terms.length === 1 && terms[0] === queryWords.join(' ')) return 2
+  if (terms.length === queryWords.length && terms.every((term, i) => term === queryWords[i])) return 1
+  return 0
+}
+
+/** Merge message hits from every machine into one deterministic order,
+ *  independent of which machine is shown: whole query first, then all words,
+ *  then partial matches (more matched units first); ties newest first, then
+ *  by session and node id. */
+function mergeHits(hits: Hit[], queryWords: string[]): Hit[] {
+  return [...hits].sort((a, b) => {
+    const ta = hitTier(a, queryWords)
+    const tb = hitTier(b, queryWords)
+    if (ta !== tb) return tb - ta
+    if (ta === 0) {
+      const ca = a.terms?.length ?? 0
+      const cb = b.terms?.length ?? 0
+      if (ca !== cb) return cb - ca
+    }
+    const da = (b.at ?? 0) - (a.at ?? 0)
+    if (da !== 0) return da
+    return a.session.localeCompare(b.session) || a.node.localeCompare(b.node)
+  })
 }
 
 /** A session (with a message hit: the node to open at, and the text
@@ -56,21 +95,24 @@ function keyOf(item: Item): string {
     : `${item.machine}/${item.kind === 'project' ? item.p.id : item.a.id}`
 }
 
-/** Every machine the search reaches: this one, and the others that speak
- *  this page's protocol. */
-const reached = computed<MachineName[]>(() => [
-  machines.current,
-  ...machines.all
-    .filter((m) => m.name !== machines.current && m.connected && compatible(m))
-    .map((m) => m.name),
-])
+/** Every machine the search reaches, in a deterministic order independent of
+ *  the currently shown machine. */
+const reached = computed<MachineName[]>(() => {
+  if (!machines.all.length) return ['']
+  return machines.all
+    .filter((m) => (m.connected || m.name === '') && compatible(m))
+    .map((m) => m.name)
+    .sort((a, b) => machineLabel(a).localeCompare(machineLabel(b)) || a.localeCompare(b))
+})
 
 const query = ref('')
 const picked = ref(0)
 const input = ref<HTMLInputElement | null>(null)
 const found = ref<{ q: string; hits: Hit[] } | null>(null)
 
-const sessions = computed(() => allSessions(state.sessions).sort((a, b) => b.touched_at - a.touched_at))
+const sessions = computed(() =>
+  allSessions(state.sessions).sort((a, b) => b.touched_at - a.touched_at || a.id.localeCompare(b.id)),
+)
 const byId = computed(() => new Map(sessions.value.map((s) => [s.id, s])))
 
 function projectOf(s: MachineSession) {
@@ -187,10 +229,12 @@ const sections = computed<{ title: string; items: Item[] }[]>(() => {
   )
   const shown = new Set(named.map((s) => s.id))
   const hits = found.value?.q === q ? found.value.hits : []
-  const said = hits.flatMap((hit) => {
-    const s = byId.value.get(hit.session)
-    return s && !shown.has(s.id) ? [session(s, hit)] : []
-  })
+  const said = hits
+    .flatMap((hit) => {
+      const s = byId.value.get(hit.session)
+      return s && !shown.has(s.id) ? [session(s, hit)] : []
+    })
+    .slice(0, MESSAGE_LIMIT)
   return [
     { title: t('projects.title'), items: projects },
     { title: t('assistants.title'), items: assistants },
@@ -256,16 +300,26 @@ watch(query, (q) => {
   if (!text) return
   timer = setTimeout(async () => {
     try {
-      // Each machine indexes its own sessions: ask them all, theirs after ours.
+      // Each machine indexes its own sessions: ask them all and merge by match
+      // quality and time, regardless of which machine is shown.
       const all = await Promise.allSettled(
         reached.value.map((m) =>
-          rumu.request<{ hits: Hit[] }>('session.search', { query: text, limit: 12 }, m),
+          rumu.request<{ hits: Hit[] }>('session.search', { query: text, limit: MESSAGE_LIMIT }, m),
         ),
       )
       const ok = all.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
       const failed = all.find((r): r is PromiseRejectedResult => r.status === 'rejected')
       if (!ok.length && failed) throw failed.reason
-      if (query.value.trim() === text) found.value = { q: text, hits: ok.flatMap((r) => r.hits) }
+      if (query.value.trim() === text) {
+        const queryWords = text.toLowerCase().split(/\s+/).filter(Boolean)
+        found.value = {
+          q: text,
+          hits: mergeHits(
+            ok.flatMap((r) => r.hits),
+            queryWords,
+          ),
+        }
+      }
     } catch (err) {
       toast('error', t('errors.searchSessions'), (err as Error).message)
     }

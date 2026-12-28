@@ -24,7 +24,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use rumu_core::{HistoryHit, HistoryHits, Node, NodeBody, SessionId};
+use rumu_core::{HistoryHit, HistoryHits, HistoryMatch, Node, NodeBody, SessionId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use tantivy::collector::{DocSetCollector, TopDocs};
@@ -517,11 +517,11 @@ impl Search {
             };
             matched.insert(doc);
             if found == Match::Phrase {
-                picks.push(read.hit(vec![needle.phrase()]));
+                picks.push(read.hit(vec![needle.phrase()], HistoryMatch::Phrase));
             } else if words.closed(&read.session) {
                 words.more = true;
             } else {
-                words.push(read.hit(needle.words.clone()));
+                words.push(read.hit(needle.words.clone(), HistoryMatch::Words));
             }
         }
         picks.more |= words.more;
@@ -571,7 +571,7 @@ impl Search {
             let mut terms = units.clone();
             terms.retain(|u| read.folded.contains(u.as_str()));
             if !terms.is_empty() && terms.len() * 3 >= units.len() {
-                picks.push(read.hit(terms));
+                picks.push(read.hit(terms, HistoryMatch::Part));
             }
         }
         Ok(())
@@ -639,7 +639,7 @@ struct Read {
 }
 
 impl Read {
-    fn hit(self, terms: Vec<String>) -> Hit {
+    fn hit(self, terms: Vec<String>, matched: HistoryMatch) -> Hit {
         Hit {
             snippet: snippet(&self.text, &self.folded, &terms),
             session: self.session,
@@ -647,6 +647,7 @@ impl Read {
             at: self.at,
             kind: self.kind,
             terms,
+            matched,
         }
     }
 }

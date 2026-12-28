@@ -68,6 +68,14 @@ fn the_whole_query_comes_before_its_words_and_those_before_a_part() {
     let both = [sid("a"), sid("b")];
     let found = index.search("Cargo test", &both, 10, 10).unwrap();
     assert_eq!(ids(&found), ["phrase", "words", "part"]);
+    assert_eq!(
+        found.hits.iter().map(|h| h.matched).collect::<Vec<_>>(),
+        [
+            HistoryMatch::Phrase,
+            HistoryMatch::Words,
+            HistoryMatch::Part
+        ]
+    );
     assert!(!found.more);
     let terms: Vec<_> = found.hits.iter().map(|h| h.terms.join("|")).collect();
     assert_eq!(terms, ["cargo test", "cargo|test", "cargo"]);

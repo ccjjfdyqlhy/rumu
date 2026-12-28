@@ -1863,6 +1863,7 @@ which you can read, edit and `show`.",
                         "kind": hit.kind,
                         "snippet": hit.snippet,
                         "terms": hit.terms,
+                        "match": hit.matched,
                     })
                 })
                 .collect();
