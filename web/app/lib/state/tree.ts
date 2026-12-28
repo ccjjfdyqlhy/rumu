@@ -301,6 +301,12 @@ export async function ensureAgentNodes(id: BranchId): Promise<void> {
     if (state.sessionId !== session || state.agentNodes[id] !== 'loading') return
     const target = kind === 'agent' || isSubBranch(id) ? state.subNodes : state.nodes
     for (const n of res.nodes) target[n.id] ??= n
+    // The branch missed these nodes while unwatched: a prompt's user node
+    // (a brand-new side question is asked before its card opens) lands here,
+    // so the pending turn it set clears as it would on the push.
+    if (state.pendingTurn[id] === 'prompt' && res.nodes.some((n) => n.body.type === 'user')) {
+      delete state.pendingTurn[id]
+    }
     // When `ensureAgentNodes` runs after `branch.watch`, pushes for newer
     // nodes may already have advanced `b.head` ahead of the snapshot's head.
     // Only move `b.head` when it is not already a descendant of `head`.
