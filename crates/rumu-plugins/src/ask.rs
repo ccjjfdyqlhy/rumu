@@ -104,7 +104,7 @@ struct Question {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Choice {
-    /// the option, in a few words
+    /// the option, in a few words (prefer a plain action or noun phrase without pronouns)
     label: String,
     /// what choosing it means, when the label alone does not say
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,22 +281,24 @@ impl rumu_core::Plugin for AskPlugin {
         Manifest {
             name: "ask".into(),
             instructions: None,
-            tools: vec![
-                ToolSpec {
-                    name: "ask".into(),
-                    description: "Ask the user up to four questions at once and wait for the \
+            tools: vec![ToolSpec {
+                name: "ask".into(),
+                description: "Ask the user up to four questions at once and wait for the \
 answers. Use it when you need a decision or a fact only the user has, not to ask leave for an \
 action. Offer `options` when the likely answers are known (a short label, with a description \
 when the label needs one; put a recommended option first); the user can always answer in their \
-own words instead. If nobody answers within `timeout`, you get told and go on without them. To have another assistant do something, `invoke` `session.create`.\n\n\
+own words instead. Write options as plain action or noun phrases without pronouns when you can. \
+When pronouns are needed, keep your own voice throughout (`question`, `label`, and `description` \
+all address the user as \"you\"); do not write options in the user's voice, and avoid ambiguous \
+\"I\"/\"me\" in options. If nobody answers within `timeout`, you get told and go on without them. \
+To have another assistant do something, `invoke` `session.create`.\n\n\
 Answers are not saved: if one will matter later, write it into a card yourself."
-                        .into(),
-                    schema: tool_schema::<AskArgs>(),
-                    background: false,
-                    output_schema: None,
-                    parallel: false,
-                },
-            ],
+                    .into(),
+                schema: tool_schema::<AskArgs>(),
+                background: false,
+                output_schema: None,
+                parallel: false,
+            }],
             hooks: vec![],
         }
     }
