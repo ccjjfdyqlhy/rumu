@@ -370,8 +370,10 @@ async fn unawaited_calls_are_cancelled() {
     queue(
         &host,
         vec![
-            ScriptedInner::ok("done").with_delay(30_000),
-            ScriptedInner::ok("x"),
+            ScriptedInner::ok("done")
+                .for_tool("agent")
+                .with_delay(30_000),
+            ScriptedInner::ok("x").for_tool("read"),
         ],
     );
     let started = Instant::now();

@@ -15,6 +15,9 @@ use serde_json::Value;
 /// One scripted answer for `Runtime::invoke` (the `code` plugin's bridge).
 #[derive(Clone, Default)]
 pub(crate) struct ScriptedInner {
+    /// When set, only matches an `invoke` for this tool name (leaves other
+    /// queued specs for other tools when concurrent calls race).
+    pub tool: Option<String>,
     pub text: String,
     pub is_error: bool,
     pub blocked: Option<String>,
@@ -60,6 +63,12 @@ impl ScriptedInner {
             v: 1,
             data,
         });
+        self
+    }
+
+    /// Restrict this answer to calls for `tool`.
+    pub fn for_tool(mut self, tool: impl Into<String>) -> Self {
+        self.tool = Some(tool.into());
         self
     }
 
@@ -502,12 +511,14 @@ impl Runtime for FakeRuntime {
             name.to_owned(),
             args,
         ));
-        let spec = self
-            .inner_specs
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_default();
+        let spec = {
+            let mut specs = self.inner_specs.lock().unwrap();
+            specs
+                .iter()
+                .position(|s| s.tool.as_deref().is_none_or(|t| t == name))
+                .and_then(|i| specs.remove(i))
+                .unwrap_or_default()
+        };
         use std::sync::atomic::Ordering::SeqCst;
         let now = self.inner_running.fetch_add(1, SeqCst) + 1;
         self.inner_peak.fetch_max(now, SeqCst);
