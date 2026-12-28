@@ -854,14 +854,22 @@ function putBack(node: Node): void {
  *  summary focusing on `focus` when given. */
 export async function compactBranch(focus: string, branch = state.mainBranch): Promise<boolean> {
   if (!branch) return false
-  state.busy[branch] = true
-  state.pendingTurn[branch] = 'compact'
+  // A branch already running refuses the compaction (`TurnBusy`): its own
+  // busy flag and pending turn stay as they were, so the live marker does
+  // not stop with the error.
+  const busy = !!state.busy[branch]
+  const pending = state.pendingTurn[branch]
+  if (!busy) {
+    state.busy[branch] = true
+    state.pendingTurn[branch] = 'compact'
+  }
   try {
     await rumu.request('branch.compact', focus ? { branch, focus } : { branch })
     return true
   } catch (err) {
-    state.busy[branch] = false
-    delete state.pendingTurn[branch]
+    state.busy[branch] = busy
+    if (pending) state.pendingTurn[branch] = pending
+    else delete state.pendingTurn[branch]
     toast('error', t('errors.compact'), (err as Error).message)
     return false
   }
