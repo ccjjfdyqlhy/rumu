@@ -15,13 +15,28 @@ use axum::routing::get;
 use subtle::ConstantTimeEq;
 
 const COOKIE_NAME: &str = "rumu_token";
+pub const TOKEN_FILE: &str = "state/token";
+const LEGACY_TOKEN_FILE: &str = "token";
+
+/// Read a saved token from `<home>/state/token`, falling back to legacy
+/// `<home>/token` for read-only CLI callers talking to an unmigrated home.
+pub fn read_home_token(home: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(home.join(TOKEN_FILE))
+        .or_else(|_| std::fs::read_to_string(home.join(LEGACY_TOKEN_FILE)))
+        .ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
 
 #[derive(Clone)]
 pub struct Token(Arc<str>);
 
 impl Token {
     pub fn load(home: &Path) -> Result<Self> {
-        let path = home.join("token");
+        let path = home.join(TOKEN_FILE);
+        let parent = path.parent().unwrap_or(home);
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
         let value = match std::fs::read_to_string(&path) {
             Ok(value) => value,
             Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -32,7 +47,7 @@ impl Token {
                 );
                 // NamedTempFile is owner-only; publish a complete file without
                 // overwriting a token another starting process just created.
-                let mut file = tempfile::NamedTempFile::new_in(home)?;
+                let mut file = tempfile::NamedTempFile::new_in(parent)?;
                 writeln!(file, "{value}")?;
                 file.as_file().sync_all()?;
                 match file.persist_noclobber(&path) {
@@ -166,7 +181,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
-                std::fs::metadata(home.path().join("token"))
+                std::fs::metadata(home.path().join(TOKEN_FILE))
                     .unwrap()
                     .permissions()
                     .mode()
@@ -174,7 +189,7 @@ mod tests {
                 0o600
             );
         }
-        std::fs::write(home.path().join("token"), "broken").unwrap();
+        std::fs::write(home.path().join(TOKEN_FILE), "broken").unwrap();
         assert!(Token::load(home.path()).is_err());
     }
 

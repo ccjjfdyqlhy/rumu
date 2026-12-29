@@ -49,9 +49,9 @@ pub use workspace::{
     snapshot_file,
 };
 pub use workspaces::{
-    PROJECTS_FILE, Project, SCRATCH_DIR, WORKSPACES_FILE, WorkspaceInput, check_ad_hoc,
-    cwd_workspace_name, drop_project, load_workspaces, project_of, projects,
-    resolve_project_workspaces, seed_project, set_project_workspaces,
+    PROJECTS_FILE, Project, SCRATCH_DIR, WorkspaceInput, check_ad_hoc, cwd_workspace_name,
+    drop_project, load_workspaces, project_of, projects, resolve_project_workspaces, seed_project,
+    set_project_workspaces,
 };
 
 #[cfg(test)]

@@ -55,7 +55,7 @@ impl Server {
         .expect("timed out waiting for rumu to listen");
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
 
-        let token = std::fs::read_to_string(home.join("token"))
+        let token = std::fs::read_to_string(home.join("state/token"))
             .unwrap()
             .trim()
             .to_owned();

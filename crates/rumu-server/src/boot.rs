@@ -14,7 +14,7 @@ use rumu_llm::GenaiLlm;
 use rumu_store::Store;
 use tracing::info;
 
-use crate::{settings, ws};
+use crate::{migrate, settings, ws};
 
 /// How often unreferenced blobs are collected.
 const BLOB_GC_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -25,7 +25,8 @@ const BLOB_GC_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 /// (covers browser tabs left behind without an explicit close).
 const EPHEMERAL_IDLE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// The lock file every process serving a home holds.
-const LOCK_FILE: &str = "lock";
+const LOCK_FILE: &str = "state/lock";
+pub(crate) const SEEN_FILE: &str = "state/seen.json";
 
 /// A running stack: the handler state, and the home's lock, held as long as
 /// this lives.
@@ -48,33 +49,39 @@ pub fn home() -> Result<PathBuf> {
 /// two processes writing one home would corrupt it.
 fn lock(home: &Path) -> Result<File> {
     let path = home.join(LOCK_FILE);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
     let file = File::create(&path).with_context(|| format!("opening {}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => {}
         Err(TryLockError::WouldBlock) => bail!(
             "another rumu process is using RUMU_HOME at {}; stop it or point RUMU_HOME elsewhere",
             home.display()
         ),
         Err(TryLockError::Error(e)) => {
-            Err(e).with_context(|| format!("locking {}", path.display()))
+            return Err(e).with_context(|| format!("locking {}", path.display()));
         }
     }
+    migrate::probe_legacy_lock(home)?;
+    Ok(file)
 }
 
 /// Boot the stack over `home`, after taking its lock.
 pub async fn boot(home: &Path) -> Result<Booted> {
     let lock = lock(home)?;
+    migrate::run(home)?;
     let store = Arc::new(Store::open_indexed(
         &home.join("sessions"),
-        &home.join("seen.json"),
+        &home.join(SEEN_FILE),
         &home.join("cache/session-index"),
     )?);
     prune_orphan_scratch(&home.join(rumu_plugins::SCRATCH_DIR), &store);
     let blobs = Blobs::in_home(home)?;
     // A fresh home starts with the current directory in a project of its own
     // unless it is $HOME.
-    let fresh = !home.join(rumu_plugins::PROJECTS_FILE).exists()
-        && !home.join(rumu_plugins::WORKSPACES_FILE).exists();
+    let fresh = !home.join(rumu_plugins::PROJECTS_FILE).exists();
     let workspaces = rumu_plugins::load_workspaces(home)?;
     let decks = rumu_cards::Decks::load(home)?;
     if fresh {

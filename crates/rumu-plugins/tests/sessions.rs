@@ -320,7 +320,7 @@ async fn allow_for_this_session_does_not_reach_other_sessions() {
     // A new session of the same assistant asks again.
     let (_, asked) = scout_turn(&kernel, home.path(), json!({ "allow": true })).await;
     assert_eq!(asked, 1);
-    assert!(!home.path().join("grants.json").exists());
+    assert!(!home.path().join(rumu_cards::GRANTS_FILE).exists());
 }
 
 #[tokio::test]

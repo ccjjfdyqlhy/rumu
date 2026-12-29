@@ -175,12 +175,13 @@ fn model_copy_is_the_blob_when_small_else_a_scaled_jpeg() {
     assert!(w <= MODEL_MAX_EDGE && w * h <= MODEL_MAX_PIXELS, "{w}×{h}");
     assert_eq!((w, h), (1438, 799));
     // Kept, and the same bytes next time.
-    assert!(dir.join("model").join(&big.hash).is_file());
+    let model_copy = dir.join("model").join(&big.hash[..2]).join(&big.hash);
+    assert!(model_copy.is_file());
     assert_eq!(blobs.for_model(&big).unwrap().1, bytes);
 
     // The copy goes with its blob.
     assert_eq!(blobs.gc(&HashSet::new(), Duration::ZERO).unwrap(), 3);
-    assert!(!dir.join("model").join(&big.hash).exists());
+    assert!(!model_copy.exists());
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -207,7 +208,7 @@ fn model_image_ingest_stores_only_the_model_copy() {
     let (mime, bytes) = blobs.for_model(&a).unwrap();
     assert_eq!(mime, "image/jpeg");
     assert_eq!(bytes, blobs.get(&a.hash).unwrap());
-    assert!(!dir.join("model").join(&a.hash).exists());
+    assert!(!dir.join("model").exists());
 
     // Input size limit still applies.
     let too_big = vec![0u8; MAX_INPUT_BYTES + 1];
@@ -274,4 +275,35 @@ fn gc_keeps_live_and_recent_blobs() {
     assert!(matches!(blobs.get(&orphan), Err(Error::NotFound(_))));
     assert!(dir.join("unrelated").exists());
     fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn in_home_uses_sharded_blobs_and_cache_blobs() {
+    let home = temp_dir("home");
+    let blobs = Blobs::in_home(&home).unwrap();
+    let hash = blobs.put(b"hello").unwrap();
+    assert!(home.join("blobs").join(&hash[..2]).join(&hash).is_file());
+    assert_eq!(blobs.get(&hash).unwrap(), b"hello");
+
+    let mut seed = 7u32;
+    let noise = RgbaImage::from_fn(1800, 1000, |_, _| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let [a, b, c, d] = seed.to_le_bytes();
+        Rgba([a, b, c, d])
+    });
+    let big = blobs
+        .ingest_image(
+            &encoded(DynamicImage::ImageRgba8(noise), ImageFormat::Png),
+            None,
+        )
+        .unwrap();
+    blobs.for_model(&big).unwrap();
+    assert!(
+        home.join("cache/blobs")
+            .join(&big.hash[..2])
+            .join(&big.hash)
+            .is_file()
+    );
+    assert!(!home.join("blobs/model").exists());
+    fs::remove_dir_all(&home).ok();
 }

@@ -3,7 +3,8 @@
 //! A deck lives at `RUMU_HOME/decks/<id>/`; its identity and defaults are in
 //! `deck.yaml` in the `HEAD` tree. Decks are addressed by the `id` in
 //! `deck.yaml`, never by their name; the name is only a display label. Which
-//! assistant is the default is per user, in `RUMU_HOME/default-assistant`.
+//! assistant is the default is per user, in
+//! `RUMU_HOME/state/default-assistant`.
 //! rumu is the only writer: a card write or a UI edit is a commit, so there
 //! is no worktree to scan or reconcile.
 //!
@@ -31,13 +32,13 @@ use crate::{Error, Result};
 pub const DECKS_DIR: &str = "decks";
 /// The deck identity/defaults file.
 pub const DECK_FILE: &str = "deck.yaml";
-/// The grants file ("always allow" answers).
-pub const GRANTS_FILE: &str = "grants.json";
+/// The grants file ("always allow" answers), under `RUMU_HOME`.
+pub const GRANTS_FILE: &str = "state/grants.json";
 /// The charter card: its body says what belongs in the deck, its
 /// `description` is the deck's one-line summary.
 pub const ABOUT: &str = "about";
-/// The file holding the default assistant's deck id.
-pub const DEFAULT_FILE: &str = "default-assistant";
+/// The file holding the default assistant's deck id, under `RUMU_HOME`.
+pub const DEFAULT_FILE: &str = "state/default-assistant";
 /// The author recorded for changes made by the user (UI edits).
 pub const USER: &str = "user";
 
@@ -798,7 +799,7 @@ impl Decks {
         read_grants(&self.home.join(GRANTS_FILE)).unwrap_or_default()
     }
 
-    /// Read-modify-write `grants.json`. An unreadable file is left alone
+    /// Read-modify-write `state/grants.json`. An unreadable file is left alone
     /// rather than replaced, so a typo never wipes the user's grants.
     fn update_grants(&self, change: impl FnOnce(&mut Grants)) {
         let _guard = self.lock();
@@ -808,6 +809,12 @@ impl Decks {
             return;
         };
         change(&mut grants);
+        if let Some(parent) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            warn!(path = %parent.display(), error = %e, "creating grants dir failed");
+            return;
+        }
         let text = serde_json::to_string_pretty(&grants).unwrap_or_default();
         if let Err(e) = std::fs::write(&path, text + "\n") {
             warn!(path = %path.display(), error = %e, "saving grants failed");
@@ -1081,6 +1088,9 @@ fn read_default(home: &Path) -> Result<Option<String>> {
 
 fn write_default(home: &Path, id: &str) -> Result<()> {
     let path = home.join(DEFAULT_FILE);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(rumu_core::IoError::at("creating", parent))?;
+    }
     std::fs::write(&path, format!("{id}\n")).map_err(rumu_core::IoError::at("writing", &path))?;
     Ok(())
 }

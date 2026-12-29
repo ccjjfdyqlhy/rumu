@@ -112,14 +112,14 @@ fn loopback_url(addr: SocketAddr) -> String {
     format!("http://{host}:{}", addr.port())
 }
 
-/// Ensure `<home>/cache/bin/rumu` points at this executable (Unix symlink,
+/// Ensure `<home>/state/bin/rumu` points at this executable (Unix symlink,
 /// atomically replaced so concurrent callers never see a missing link). Falls
 /// back to the executable's own directory if the symlink cannot be created.
 fn prepare_bin_dir(home: &Path) -> Option<PathBuf> {
     let exe = current_exe_clean()?;
     #[cfg(unix)]
     {
-        let dir = home.join("cache").join("bin");
+        let dir = home.join("state").join("bin");
         if std::fs::create_dir_all(&dir).is_ok() {
             let link = dir.join("rumu");
             let tmp = dir.join(format!(".rumu.{}", std::process::id()));
@@ -539,9 +539,7 @@ fn resolve_connection(parsed: &Parsed) -> Result<(String, String, String), Strin
 
 fn read_home_token() -> Option<String> {
     let home = boot::home().ok()?;
-    let text = std::fs::read_to_string(home.join("token")).ok()?;
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    auth::read_home_token(&home)
 }
 
 async fn execute(parsed: Parsed) -> Result<(), String> {

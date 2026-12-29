@@ -485,6 +485,9 @@ impl Store {
         let Some(path) = &self.seen_path else {
             return Ok(());
         };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(IoError::at("creating", parent))?;
+        }
         let bytes = serde_json::to_vec(seen).expect("a map of strings to numbers serializes");
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, bytes).map_err(IoError::at("writing", &tmp))?;

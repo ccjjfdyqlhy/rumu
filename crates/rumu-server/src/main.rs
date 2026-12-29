@@ -7,6 +7,7 @@ mod boot;
 mod cli;
 #[cfg(unix)]
 mod login_env;
+mod migrate;
 mod print;
 mod remote;
 mod settings;
@@ -80,6 +81,7 @@ async fn run(acp: bool, login_env: Option<Result<String, String>>) -> Result<()>
     if acp {
         return acp::run(&home).await;
     }
+    let booted = boot::boot(&home).await?;
     let token = auth::Token::load(&home)?;
     let port: u16 = std::env::var("RUMU_PORT")
         .ok()
@@ -92,7 +94,6 @@ async fn run(acp: bool, login_env: Option<Result<String, String>>) -> Result<()>
         .and_then(|h| h.parse().ok())
         .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
 
-    let booted = boot::boot(&home).await?;
     let app = ws::router(booted.state.clone(), token.clone());
     let addr = SocketAddr::new(host, port);
     let listener = tokio::net::TcpListener::bind(addr).await?;

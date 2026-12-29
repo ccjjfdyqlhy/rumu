@@ -42,7 +42,10 @@ pub mod yaml;
 
 pub use card::{Card, CardInfo, valid_card_path};
 pub use cards::Cards;
-pub use deck::{Author, Deck, DeckCat, DeckIcon, DeckMeta, DeckMount, Decks, open_deck};
+pub use deck::{
+    Author, DEFAULT_FILE, Deck, DeckCat, DeckIcon, DeckMeta, DeckMount, Decks, GRANTS_FILE,
+    open_deck,
+};
 pub use error::{CardViewError, Error, Result};
 
 /// Run a card search over the mounted card space: hits are BM25F-ranked

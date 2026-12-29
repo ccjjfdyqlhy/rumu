@@ -1,13 +1,13 @@
 //! rumu-blob: the content-addressed blob store behind attachments.
 //!
-//! A blob is a file `<dir>/<sha256-hex>` whose bytes never change once
-//! written, so a node's [`Attachment`] names it by hash and the model
-//! projection of that node stays byte-identical (the cache contract). Images
-//! are normalized once, at ingest ([`Blobs::ingest_image`]); what the model
-//! is sent is derived from that once more ([`Blobs::for_model`]) and kept
-//! beside it in `model/<hash>`. Any other file is stored as it is
-//! ([`Blobs::ingest_file`]): the model is told where its copy is, not sent
-//! its bytes, so there is nothing to derive.
+//! A blob is a sharded file `<dir>/<hash[..2]>/<sha256-hex>` whose bytes never
+//! change once written, so a node's [`Attachment`] names it by hash and the
+//! model projection of that node stays byte-identical (the cache contract).
+//! Images are normalized once, at ingest ([`Blobs::ingest_image`]); what the
+//! model is sent is derived from that once more ([`Blobs::for_model`]) and
+//! kept in the model cache (`<model_dir>/<hash[..2]>/<hash>`). Any other file
+//! is stored as it is ([`Blobs::ingest_file`]): the model is told where its
+//! copy is, not sent its bytes, so there is nothing to derive.
 //!
 //! Reference tracking is split in two: the session store knows which hashes
 //! its nodes reference, and [`Blobs::gc`] deletes every other blob once it is
@@ -43,20 +43,30 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone)]
 pub struct Blobs {
     dir: PathBuf,
+    model_dir: PathBuf,
 }
 
 impl Blobs {
-    /// Open the blob store of a `RUMU_HOME`: `<home>/blobs`. Every component
+    /// Open the blob store of a `RUMU_HOME`: `<home>/blobs`, with derived
+    /// model-sized copies cached under `<home>/cache/blobs`. Every component
     /// (server, plugins, LLM adapter) opens its own handle on it.
     pub fn in_home(home: &Path) -> Result<Self> {
-        Self::open(&home.join("blobs"))
+        Self::open_with_cache(&home.join("blobs"), &home.join("cache/blobs"))
     }
 
-    /// Open (creating if needed) the blob directory.
+    /// Open (creating if needed) the blob directory, keeping derived model
+    /// copies in `<dir>/model`.
     pub fn open(dir: &Path) -> Result<Self> {
+        Self::open_with_cache(dir, &dir.join("model"))
+    }
+
+    /// Open (creating if needed) the blob directory with derived model copies
+    /// stored under `model_dir`.
+    pub fn open_with_cache(dir: &Path, model_dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir).map_err(IoError::at("creating blob dir", dir))?;
         Ok(Self {
             dir: dir.to_owned(),
+            model_dir: model_dir.to_owned(),
         })
     }
 
@@ -124,7 +134,7 @@ impl Blobs {
     /// grace period again.
     pub fn put(&self, bytes: &[u8]) -> Result<String> {
         let hash = hash_of(bytes);
-        let path = self.dir.join(&hash);
+        let path = sharded(&self.dir, &hash);
         if path.exists() {
             fs::File::options()
                 .append(true)
@@ -141,8 +151,8 @@ impl Blobs {
     /// bytes. An image goes as it is when it is small or already a JPEG
     /// within [`MODEL_MAX_EDGE`] / [`MODEL_MAX_PIXELS`] (such as one stored
     /// via [`Self::ingest_model_image`]); any other becomes a scaled JPEG,
-    /// derived on first use and kept in `model/<hash>`. CPU-bound on first
-    /// use.
+    /// derived on first use and kept in `<model_dir>/<hash[..2]>/<hash>`.
+    /// CPU-bound on first use.
     pub fn for_model(&self, a: &Attachment) -> Result<(String, Vec<u8>)> {
         let path = self.path(&a.hash)?;
         let small = fs::metadata(&path).is_ok_and(|m| m.len() <= MODEL_PASSTHROUGH_BYTES);
@@ -154,15 +164,13 @@ impl Blobs {
         if small || already_model {
             return Ok((a.mime.clone(), self.get(&a.hash)?));
         }
-        let dir = self.dir.join("model");
-        let copy = dir.join(&a.hash);
+        let copy = sharded(&self.model_dir, &a.hash);
         let bytes = match fs::read(&copy) {
             Ok(bytes) => bytes,
             Err(_) => {
                 let start = Instant::now();
                 let stored = self.get(&a.hash)?;
                 let image = normalize::for_model(&stored)?;
-                fs::create_dir_all(&dir).map_err(IoError::at("creating blob dir", &dir))?;
                 write_new(&copy, &image.bytes)?;
                 debug!(
                     blob = %a.hash,
@@ -193,7 +201,7 @@ impl Blobs {
         if !is_hash(hash) {
             return Err(Error::InvalidHash(hash.to_owned()));
         }
-        Ok(self.dir.join(hash))
+        Ok(sharded(&self.dir, hash))
     }
 
     /// The bytes of `hash` as a file at `dest` (parents created), unless one
@@ -234,24 +242,51 @@ impl Blobs {
     /// `grace`, plus temp files of interrupted writes as old, then the model
     /// copies of blobs that are gone. Returns how many files were removed.
     pub fn gc(&self, live: &HashSet<String>, grace: Duration) -> Result<usize> {
-        let removed = sweep(&self.dir, grace, |name| !live.contains(name))?;
-        let model = self.dir.join("model");
-        if !model.is_dir() {
+        let removed = sweep_root(&self.dir, grace, |name| !live.contains(name))?;
+        if !self.model_dir.is_dir() {
             return Ok(removed);
         }
-        Ok(removed + sweep(&model, grace, |name| !self.dir.join(name).exists())?)
+        Ok(removed
+            + sweep_root(&self.model_dir, grace, |name| {
+                !sharded(&self.dir, name).exists()
+            })?)
     }
 }
 
-/// Remove the files of `dir` older than `grace` that are hash-named and
-/// `orphan`, or temp files.
-fn sweep(dir: &Path, grace: Duration, orphan: impl Fn(&str) -> bool) -> Result<usize> {
+/// Remove hash-named `orphan` files and interrupted `.tmp` files older than
+/// `grace` across sharded buckets (`<root>/<2hex>/<hash>`) and root-level temp
+/// files. Empty shard directories are pruned.
+fn sweep_root(root: &Path, grace: Duration, orphan: impl Fn(&str) -> bool) -> Result<usize> {
+    let mut removed = sweep_dir(root, grace, &orphan)?;
+    let entries = fs::read_dir(root).map_err(IoError::at("reading blob dir", root))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !is_shard(name) {
+            continue;
+        }
+        let shard = entry.path();
+        if !shard.is_dir() {
+            continue;
+        }
+        removed += sweep_dir(&shard, grace, &orphan)?;
+        if fs::read_dir(&shard).is_ok_and(|mut d| d.next().is_none()) {
+            let _ = fs::remove_dir(&shard);
+        }
+    }
+    Ok(removed)
+}
+
+fn sweep_dir(dir: &Path, grace: Duration, orphan: &impl Fn(&str) -> bool) -> Result<usize> {
     let cutoff = SystemTime::now()
         .checked_sub(grace)
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let entries = fs::read_dir(dir).map_err(IoError::at("reading blob dir", dir))?;
     let mut removed = 0;
     for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let orphan = if is_hash(name) {
@@ -279,6 +314,9 @@ fn sweep(dir: &Path, grace: Duration, orphan: impl Fn(&str) -> bool) -> Result<u
 /// Write `bytes` to `path` through a temp file beside it: a reader never
 /// sees a partial file.
 fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(IoError::at("creating blob dir", parent))?;
+    }
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("blob");
     let tmp = path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
@@ -307,6 +345,10 @@ fn file(hash: String, name: Option<String>, size: u64) -> Attachment {
     }
 }
 
+fn sharded(root: &Path, hash: &str) -> PathBuf {
+    root.join(&hash[..2]).join(hash)
+}
+
 /// Lowercase hex SHA-256 of `bytes`.
 pub fn hash_of(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -315,7 +357,11 @@ pub fn hash_of(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn is_hash(s: &str) -> bool {
+fn is_shard(s: &str) -> bool {
+    s.len() == 2 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub fn is_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 

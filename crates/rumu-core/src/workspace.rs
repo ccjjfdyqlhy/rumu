@@ -120,7 +120,7 @@ impl Workspace {
 /// project.
 pub type ProjectWorkspaces = BTreeMap<String, Vec<Workspace>>;
 
-/// Every project's inline workspaces (`RUMU_HOME/projects.yaml`, written
+/// Every project's inline workspaces (`RUMU_HOME/state/projects.yaml`, written
 /// only by rumu). Cheap to clone; every handle sees the same map, so edits
 /// apply to running sessions.
 ///

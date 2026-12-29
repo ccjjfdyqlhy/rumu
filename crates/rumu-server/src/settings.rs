@@ -46,10 +46,6 @@
 //! `RUMU_HOME/cache/providers/<id>.json`; what is known about models comes
 //! from models.dev, cached at `RUMU_HOME/cache/models.json`. Both are
 //! refreshed daily in the background.
-//!
-//! External plugins used to be registered in `RUMU_HOME/config.yaml`; a
-//! `plugins:` list found there is moved into this file once, at load, and
-//! the old file kept as `config.yaml.migrated`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -68,7 +64,7 @@ use rumu_plugins::{ExternalPlugins, McpHub, Skills};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-const SETTINGS_FILE: &str = "settings.yaml";
+pub(crate) const SETTINGS_FILE: &str = "settings.yaml";
 const CATALOG_URL: &str = "https://models.dev/api.json";
 const CATALOG_CACHE: &str = "cache/models.json";
 const LISTS_CACHE: &str = "cache/providers";
@@ -97,17 +93,17 @@ type Result<T> = std::result::Result<T, SettingsError>;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct File {
+pub(crate) struct File {
     #[serde(flatten)]
-    model: ModelConfig,
+    pub(crate) model: ModelConfig,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    mcp: BTreeMap<String, McpServerSettings>,
+    pub(crate) mcp: BTreeMap<String, McpServerSettings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    plugins: BTreeMap<String, PluginSettings>,
+    pub(crate) plugins: BTreeMap<String, PluginSettings>,
     #[serde(skip_serializing_if = "Appearance::is_default")]
-    appearance: Appearance,
+    pub(crate) appearance: Appearance,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    machines: BTreeMap<String, MachineSettings>,
+    pub(crate) machines: BTreeMap<String, MachineSettings>,
 }
 
 /// A `settings.set_provider` request. The web never sees stored keys, so
@@ -266,7 +262,7 @@ impl Settings {
     /// adapter left unconfigured, so it can be fixed from the web.
     pub fn load(home: &Path, llm: Arc<GenaiLlm>, mcp: Arc<McpHub>) -> Result<Self> {
         let path = home.join(SETTINGS_FILE);
-        let mut file: File = match std::fs::read_to_string(&path) {
+        let file: File = match std::fs::read_to_string(&path) {
             Ok(text) => rumu_cards::yaml::from_str::<Option<File>>(&text)
                 .map_err(|e| SettingsError::Yaml {
                     path: path.clone(),
@@ -276,7 +272,6 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => File::default(),
             Err(e) => return Err(IoError::at("reading", &path)(e).into()),
         };
-        migrate_config(home, &mut file)?;
         let catalog = Arc::new(read_cached_catalog(home).unwrap_or_default());
         if let Err(e) = llm.configure(&file.model, catalog.clone()) {
             warn!(error = %e, "model settings are invalid; fix them in Settings");
@@ -1217,74 +1212,8 @@ async fn fetch_catalog() -> Result<Vec<u8>> {
     Ok(resp.bytes().await.map_err(err)?.to_vec())
 }
 
-/// Where external plugins were registered before `settings.yaml`.
-const OLD_CONFIG: &str = "config.yaml";
-
-/// Move the `plugins:` of an old `config.yaml` into `file` and save it,
-/// then keep the old file as `config.yaml.migrated`. A name `file` already
-/// has keeps its entry. An old file that does not parse is an error, so its
-/// plugins are not lost silently.
-fn migrate_config(home: &Path, file: &mut File) -> Result<()> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Old {
-        #[serde(default)]
-        plugins: Vec<OldPlugin>,
-    }
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct OldPlugin {
-        name: Option<String>,
-        #[serde(default)]
-        cmd: Vec<String>,
-        cwd: Option<String>,
-    }
-    let path = home.join(OLD_CONFIG);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(IoError::at("reading", &path)(e).into()),
-    };
-    let old = rumu_cards::yaml::from_str::<Option<Old>>(&text)
-        .map_err(|e| SettingsError::Yaml {
-            path: path.clone(),
-            message: e.to_string(),
-        })?
-        .map_or_else(Vec::new, |o| o.plugins);
-    if !old.is_empty() {
-        for (i, p) in old.into_iter().enumerate() {
-            // Named as before: the entry's name, else its program's.
-            let name = p.name.unwrap_or_else(|| match p.cmd.first() {
-                Some(program) => Path::new(program)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| program.clone()),
-                None => format!("plugin-{}", i + 1),
-            });
-            let name: String = name
-                .chars()
-                .map(|c| match c {
-                    'A'..='Z' | 'a'..='z' | '0'..='9' | '_' | '-' => c,
-                    _ => '-',
-                })
-                .take(64)
-                .collect();
-            file.plugins.entry(name).or_insert(PluginSettings {
-                command: p.cmd,
-                cwd: p.cwd,
-                ..Default::default()
-            });
-        }
-        save(&home.join(SETTINGS_FILE), file)?;
-    }
-    let kept = home.join(format!("{OLD_CONFIG}.migrated"));
-    std::fs::rename(&path, &kept).map_err(IoError::at("renaming", &path))?;
-    info!(to = %kept.display(), "moved config.yaml's plugins into settings.yaml");
-    Ok(())
-}
-
 /// Write the file whole, owner-only, through a temp file.
-fn save(path: &Path, file: &File) -> Result<()> {
+pub(crate) fn save(path: &Path, file: &File) -> Result<()> {
     let text = serde_saphyr::to_string(file).map_err(|e| SettingsError::Yaml {
         path: path.to_owned(),
         message: format!("serializing: {e}"),
@@ -1326,53 +1255,6 @@ mod tests {
             model: model.into(),
             effort: Some(Effort::Low),
         }
-    }
-
-    /// An old `config.yaml`'s plugins move into `settings.yaml` once,
-    /// named as before, next to what it already holds; the old file stays
-    /// as `config.yaml.migrated`.
-    #[test]
-    fn config_yaml_plugins_move_into_settings() {
-        let home = tempfile::tempdir().unwrap();
-        let llm = Arc::new(GenaiLlm::default());
-        std::fs::write(
-            home.path().join("settings.yaml"),
-            "titles: first\nplugins:\n  kept: { command: [kept] }\n",
-        )
-        .unwrap();
-        let old = "# rumu configuration\n\
-                   plugins:\n\
-                   \x20 - name: scratch-path\n\
-                   \x20   cmd: [python3, plugins/scratch-path.py]\n\
-                   \x20 - cmd: [/opt/tools/lint.py]\n\
-                   \x20   cwd: tools\n\
-                   \x20 - name: kept\n\
-                   \x20   cmd: [other]\n";
-        std::fs::write(home.path().join("config.yaml"), old).unwrap();
-
-        let load = || Settings::load(home.path(), llm.clone(), McpHub::new(home.path())).unwrap();
-        let s = load();
-        let plugins = s.lock().plugins.clone();
-        let command = |name: &str| plugins[name].command.join(" ");
-        assert_eq!(
-            plugins.keys().collect::<Vec<_>>(),
-            ["kept", "lint-py", "scratch-path"]
-        );
-        assert_eq!(command("scratch-path"), "python3 plugins/scratch-path.py");
-        assert_eq!(command("kept"), "kept");
-        assert_eq!(plugins["lint-py"].cwd.as_deref(), Some("tools"));
-        assert_eq!(s.lock().model.titles, Titles::First);
-        assert!(!home.path().join("config.yaml").exists());
-        let kept = std::fs::read_to_string(home.path().join("config.yaml.migrated")).unwrap();
-        assert_eq!(kept, old);
-        // Saved: a second start reads them from settings.yaml alone.
-        drop(s);
-        assert_eq!(load().lock().plugins, plugins);
-
-        // A config.yaml that does not parse stops the start, untouched.
-        std::fs::write(home.path().join("config.yaml"), "plugins: [").unwrap();
-        assert!(Settings::load(home.path(), llm.clone(), McpHub::new(home.path())).is_err());
-        assert!(home.path().join("config.yaml").exists());
     }
 
     #[tokio::test]

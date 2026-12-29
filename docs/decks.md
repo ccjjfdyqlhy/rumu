@@ -85,8 +85,8 @@ The first-call note states these rules.
   at `/cards/user` and `/cards/world` with writes allowed. Each has its
   charter filled in.
 - `deck.yaml` and the cards are in the tree; grants are per user and stay in
-  `RUMU_HOME/grants.json` (see [Approvals](#approvals)).
-- The default assistant is a per-user pointer: `RUMU_HOME/default-assistant`
+  `RUMU_HOME/state/grants.json` (see [Approvals](#approvals)).
+- The default assistant is a per-user pointer: `RUMU_HOME/state/default-assistant`
   holds its deck id, an ordinary UUIDv4. A session runs as it when no
   assistant is named. Any assistant can be made the default, and any can be
   removed from the roster. When the pointer does not name an assistant deck,
@@ -229,7 +229,7 @@ actions:
   - "Allow for this session" covers the rest of the session, its branches
     and sub-agents included; a session forked from it asks again. It is kept in
     memory, so after a restart rumu asks again.
-  - "Always allow" is stored in `RUMU_HOME/grants.json` as
+  - "Always allow" is stored in `RUMU_HOME/state/grants.json` as
     `{ <action>: { <assistant deck id>: [<deck id>, …] } }`. Revoke it by
     editing the file, which is read on every check.
 - A write request shows the deck, the path, the source of a move and the
@@ -377,7 +377,7 @@ actions on `@rumu:/sessions`:
    sends `prompt` as its first message. It returns the new session's address at
    once; the session runs on by itself, like one the user started.
 2. Another assistant's session asks the user first (action `ask`), unless
-   `allow_ask` in its `deck.yaml` or an "always allow" in `grants.json`
+   `allow_ask` in its `deck.yaml` or an "always allow" in `state/grants.json`
    permits it. A session of your own is never asked about.
 3. `invoke session.wait` on `@rumu:/sessions/<id>` waits until that session is
    idle and returns its final reply; with `background: true` it is a task whose

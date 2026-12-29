@@ -47,7 +47,7 @@ plugins:
   single-file plugins in `RUMU_HOME/plugins/` is picked up automatically.
 - Before settings.yaml, plugins were listed in `RUMU_HOME/config.yaml`
   (`plugins: [{ name, cmd, cwd }]`). A start that finds one moves its
-  entries into settings.yaml and keeps the old file as `config.yaml.migrated`.
+  entries into settings.yaml and removes the old file.
 
 ## Protocol
 

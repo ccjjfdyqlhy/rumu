@@ -23,7 +23,7 @@ pub const PLUGINS_DIR: &str = "plugins";
 /// Dedicated pnpm prefix inside `RUMU_HOME/plugins/`.
 pub const PACKAGES_SUBDIR: &str = ".packages";
 /// Per-plugin persistent data root under `RUMU_HOME`.
-pub const PLUGIN_DATA_DIR: &str = "plugin-data";
+pub const PLUGIN_DATA_DIR: &str = "state/plugins";
 
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -53,7 +53,7 @@ pub fn packages_dir(home: &Path) -> PathBuf {
     home.join(PLUGINS_DIR).join(PACKAGES_SUBDIR)
 }
 
-/// Persistent data directory for plugin `name` (`RUMU_HOME/plugin-data/<name>`).
+/// Persistent data directory for plugin `name` (`RUMU_HOME/state/plugins/<name>`).
 pub fn plugin_data_dir(home: &Path, name: &str) -> PathBuf {
     home.join(PLUGIN_DATA_DIR).join(name)
 }

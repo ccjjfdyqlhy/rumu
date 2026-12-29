@@ -49,11 +49,11 @@ An assistant works in any project.
   `bash` on this machine gets its directory as `$RUMU_SCRATCH_DIR`, whichever
   workspace it runs in.
 - A project owns an ordered list of inline workspaces in
-  `RUMU_HOME/projects.yaml`
+  `RUMU_HOME/state/projects.yaml`
   (`<deck id>: [{ name, root, ssh?, read_only? }, …]`, written only by rumu),
   so workspace paths are never committed to `deck.yaml`. Names are unique
-  within a project, not globally. Legacy homes with `workspaces.yaml` migrate
-  automatically into inline `projects.yaml` on load.
+  within a project, not globally. Legacy homes with `projects.yaml` /
+  `workspaces.yaml` migrate automatically on load.
 - Outside a project (or alongside one), a branch can switch to any local or
   ssh directory as an ad-hoc working directory (`cwd`) via `workspace.cd`
   without creating a project; it lives only in the branch's `workspace.use`
@@ -252,10 +252,9 @@ Which set a workspace is in shows in its path, not in a field:
 
 ## Fresh home
 
-- With no `workspaces.yaml`, rumu registers the current directory and
-  creates a project named after it, so it runs out of the box. Started from
-  the user's home directory, it registers the workspace but creates no
-  project.
+- With no `state/projects.yaml`, rumu creates a project named after the
+  current directory and mounts it as a workspace, so it runs out of the box.
+  Started from the user's home directory, it creates no project.
 
 ## Replaces
 

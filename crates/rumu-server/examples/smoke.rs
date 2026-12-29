@@ -2,7 +2,7 @@
 //!
 //! Usage: `cargo run -p rumu-server --example smoke` (optional `RUMU_WS` env,
 //! default `ws://127.0.0.1:7878/ws`). Reads the token from `RUMU_TOKEN`
-//! or `<RUMU_HOME>/token` (default `~/.rumu/token`).
+//! or `<RUMU_HOME>/state/token` (default `~/.rumu/state/token`).
 //!
 //! Creates a session, prompts twice, prints the assistant replies and the
 //! Usage (including cached_tokens) of each turn to verify prompt caching
@@ -34,7 +34,8 @@ async fn main() -> anyhow::Result<()> {
                     std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
                         .join(".rumu")
                 });
-            std::fs::read_to_string(home.join("token"))?
+            std::fs::read_to_string(home.join("state/token"))
+                .or_else(|_| std::fs::read_to_string(home.join("token")))?
         }
     };
     let mut handshake = url.as_str().into_client_request()?;

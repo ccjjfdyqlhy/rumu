@@ -475,9 +475,7 @@ fn to_ws_url(base: &str) -> Option<url::Url> {
 }
 
 fn read_home_token(home: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(home.join("token")).ok()?;
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    crate::auth::read_home_token(home)
 }
 
 fn read_env_token() -> Option<String> {

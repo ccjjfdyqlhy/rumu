@@ -66,7 +66,7 @@ async fn run_http_server_turn(
     // Drain stderr in the background so the server never blocks on a full pipe.
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
 
-    let token = std::fs::read_to_string(home.join("token"))
+    let token = std::fs::read_to_string(home.join("state/token"))
         .unwrap()
         .trim()
         .to_owned();

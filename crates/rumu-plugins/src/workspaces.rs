@@ -1,14 +1,9 @@
-//! `RUMU_HOME/projects.yaml`: each project's inline workspaces, written only
-//! by rumu (the web UI and the model's `@rumu:/decks/<project>` writes).
+//! `RUMU_HOME/state/projects.yaml`: each project's inline workspaces, written
+//! only by rumu (the web UI and the model's `@rumu:/decks/<project>` writes).
 //!
 //! Each entry is `<deck id>: [{ name, root, ssh?, read_only? }, …]` in order,
 //! the first being the project's default. Names are unique within a project,
 //! not globally.
-//!
-//! Backward compatibility: older homes stored a global `workspaces.yaml` and
-//! listed workspace names under each project in `projects.yaml`. On load, any
-//! legacy string-name list is expanded from `workspaces.yaml` and written back
-//! in the inline format (leaving `workspaces.yaml` untouched on disk).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -22,9 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use crate::decks::{ProjectChange, create_project};
 use crate::{Error, Result};
 
-/// Legacy global registry filename, read only when migrating old `projects.yaml`.
-pub const WORKSPACES_FILE: &str = "workspaces.yaml";
-pub const PROJECTS_FILE: &str = "projects.yaml";
+pub const PROJECTS_FILE: &str = "state/projects.yaml";
 /// Sessions' scratch directories, one per session id.
 pub const SCRATCH_DIR: &str = "scratch";
 
@@ -89,32 +82,8 @@ impl<'de> Deserialize<'de> for WorkspaceInput {
     }
 }
 
-/// Legacy `workspaces.yaml` entry (only read during one-time migration).
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum LegacyRegistryEntry {
-    Path(String),
-    Map {
-        root: String,
-        #[serde(default)]
-        ssh: Option<String>,
-        #[serde(default)]
-        read_only: bool,
-    },
-}
-
-/// One element of a project's list in `projects.yaml`: either a legacy
-/// workspace name string or an inline `{name, root, ssh?, read_only?}` object.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum StoredProjectEntry {
-    LegacyName(String),
-    Inline(WorkspaceInput),
-}
-
-/// Load every project's inline workspaces from `RUMU_HOME/projects.yaml`.
-/// Missing files load as empty. Any legacy name-list entries referencing
-/// `workspaces.yaml` are expanded inline and saved back to `projects.yaml`.
+/// Load every project's inline workspaces from `RUMU_HOME/state/projects.yaml`.
+/// Missing files load as empty.
 pub fn load_workspaces(home: &Path) -> Result<Workspaces> {
     let path = home.join(PROJECTS_FILE);
     let text = match std::fs::read_to_string(&path) {
@@ -126,81 +95,19 @@ pub fn load_workspaces(home: &Path) -> Result<Workspaces> {
         }
         Err(source) => return Err(IoError::at("reading", &path)(source).into()),
     };
-    let raw: Option<BTreeMap<String, Vec<StoredProjectEntry>>> = rumu_cards::yaml::from_str(&text)
+    let raw: Option<BTreeMap<String, Vec<WorkspaceInput>>> = rumu_cards::yaml::from_str(&text)
         .map_err(|source| Error::Yaml {
             path: path.clone(),
             source: Box::new(source),
         })?;
-    let raw = raw.unwrap_or_default();
-    let has_legacy = raw
-        .values()
-        .flatten()
-        .any(|e| matches!(e, StoredProjectEntry::LegacyName(_)));
-    let legacy_map = if has_legacy {
-        load_legacy_registry(home)?
-    } else {
-        BTreeMap::new()
-    };
-
     let mut projects = ProjectWorkspaces::new();
-    for (project_id, items) in raw {
-        let mut inputs = Vec::new();
-        for item in items {
-            match item {
-                StoredProjectEntry::LegacyName(name) => {
-                    if let Some(ws) = legacy_map.get(&name) {
-                        inputs.push(WorkspaceInput::from(ws.clone()));
-                    }
-                }
-                StoredProjectEntry::Inline(inp) => inputs.push(inp),
-            }
-        }
+    for (project_id, inputs) in raw.unwrap_or_default() {
         let resolved = resolve_project_workspaces(inputs)?;
         if !resolved.is_empty() {
             projects.insert(project_id, resolved);
         }
     }
-    if has_legacy {
-        save_projects(home, &projects)?;
-    }
     Ok(Workspaces::new(projects).with_scratch(home.join(SCRATCH_DIR)))
-}
-
-fn load_legacy_registry(home: &Path) -> Result<BTreeMap<String, Workspace>> {
-    let path = home.join(WORKSPACES_FILE);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(source) => return Err(IoError::at("reading", &path)(source).into()),
-    };
-    let entries: Option<BTreeMap<String, LegacyRegistryEntry>> = rumu_cards::yaml::from_str(&text)
-        .map_err(|source| Error::Yaml {
-            path,
-            source: Box::new(source),
-        })?;
-    let mut out = BTreeMap::new();
-    for (name, entry) in entries.unwrap_or_default() {
-        let (root, ssh, read_only) = match entry {
-            LegacyRegistryEntry::Path(root) => (root, None, false),
-            LegacyRegistryEntry::Map {
-                root,
-                ssh,
-                read_only,
-            } => (root, ssh, read_only),
-        };
-        if let Ok(ws) = check(
-            name.clone(),
-            WorkspaceInput {
-                name: Some(name.clone()),
-                root,
-                ssh,
-                read_only,
-            },
-        ) {
-            out.insert(name, ws);
-        }
-    }
-    Ok(out)
 }
 
 /// Validate and resolve a project's workspace inputs into inline [`Workspace`]s:
@@ -340,6 +247,9 @@ fn save_projects(home: &Path, projects: &ProjectWorkspaces) -> Result<()> {
 
 fn write_whole(home: &Path, file: &str, text: &str) -> Result<()> {
     let path = home.join(file);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(IoError::at("creating", parent))?;
+    }
     let tmp = home.join(format!("{file}.tmp"));
     std::fs::write(&tmp, text).map_err(IoError::at("writing", &tmp))?;
     std::fs::rename(&tmp, &path).map_err(IoError::at("renaming", &tmp))?;
@@ -600,34 +510,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(registry.project("p2")[0].name, "proj");
-    }
-
-    #[test]
-    fn migrates_legacy_workspaces_yaml_into_inline_projects_yaml() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join(WORKSPACES_FILE),
-            "app:\n  ssh: deploy@prod\n  root: /srv/app\n  read_only: true\nproj: /tmp/proj\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.path().join(PROJECTS_FILE),
-            "p1:\n  - proj\n  - app\n  - ghost\n",
-        )
-        .unwrap();
-        let registry = load_workspaces(dir.path()).unwrap();
-        let list = registry.project("p1");
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].name, "proj");
-        assert_eq!(list[0].root.as_str(), "/tmp/proj");
-        assert_eq!(list[1].name, "app");
-        assert_eq!(list[1].ssh.as_deref(), Some("deploy@prod"));
-        assert!(list[1].read_only);
-
-        // `projects.yaml` was rewritten inline; removing `workspaces.yaml`
-        // no longer affects reload.
-        std::fs::remove_file(dir.path().join(WORKSPACES_FILE)).unwrap();
-        let again = load_workspaces(dir.path()).unwrap();
-        assert_eq!(again.project("p1"), list);
     }
 }

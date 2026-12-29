@@ -809,9 +809,9 @@ async fn image_read_ingests_and_attaches() {
     assert_eq!(a.mime, "image/jpeg");
     assert_eq!(a.name.as_deref(), Some("demo.png"));
     // The blob exists and the attachment describes it; no second model copy.
-    let blob = std::fs::read(home.path().join("blobs").join(&a.hash)).unwrap();
+    let blob = std::fs::read(home.path().join("blobs").join(&a.hash[..2]).join(&a.hash)).unwrap();
     assert_eq!(blob.len() as u64, a.size);
-    assert!(!home.path().join("blobs/model").join(&a.hash).exists());
+    assert!(!home.path().join("cache/blobs").exists());
 
     // Large images are stored directly at model resolution, not full resolution.
     let mut big_png = Vec::new();
@@ -896,7 +896,7 @@ async fn show_snapshots_a_file_as_an_artifact() {
     assert_eq!(a.size, 9);
     // The snapshot outlives the file (read-only workspaces can show too).
     std::fs::remove_file(dir.path().join("page.html")).unwrap();
-    let blob = std::fs::read(home.path().join("blobs").join(&a.hash)).unwrap();
+    let blob = std::fs::read(home.path().join("blobs").join(&a.hash[..2]).join(&a.hash)).unwrap();
     assert_eq!(blob, b"<p>v1</p>");
 
     // The title defaults to the file name; the extension picks the kind.
