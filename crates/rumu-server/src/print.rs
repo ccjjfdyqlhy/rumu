@@ -297,7 +297,7 @@ enum PushRx {
 
 enum Guard {
     Remote(tokio::task::JoinHandle<()>),
-    Local(boot::Booted),
+    Local(Box<boot::Booted>),
 }
 
 impl Drop for Guard {
@@ -536,7 +536,7 @@ async fn connect_or_boot(args: &PrintArgs) -> Result<Connection, String> {
     Ok(Connection {
         rpc,
         pushes,
-        guard: Guard::Local(booted),
+        guard: Guard::Local(Box::new(booted)),
     })
 }
 
