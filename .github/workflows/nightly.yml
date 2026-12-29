@@ -278,7 +278,14 @@ jobs:
 
   release:
     needs: [check, build]
-    if: needs.check.outputs.should_release == 'true'
+    # Run even when a build leg failed: GitHub's hosted macOS runners are
+    # capacity-constrained and often cancel the macOS leg without a runner,
+    # and the Linux assets and AUR package should still ship. A missing
+    # tarball just leaves its sha output empty (see below).
+    if: >-
+      !cancelled() &&
+      needs.check.outputs.should_release == 'true' &&
+      needs.build.result != 'skipped'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -304,12 +311,24 @@ jobs:
           SHORT_SHA: ${{ needs.check.outputs.short_sha }}
         run: |
           set -euo pipefail
+          if ! compgen -G "dist/rumu-${VERSION}-*.tar.gz" >/dev/null; then
+            echo "No build artifacts; nothing to release."
+            exit 0
+          fi
           (cd dist && cat ./*.sha256 | sort > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
-          sha_macos_arm="$(awk '{print $1}' "dist/rumu-${VERSION}-aarch64-apple-darwin.tar.gz.sha256")"
-          sha_linux_x64="$(awk '{print $1}' "dist/rumu-${VERSION}-x86_64-unknown-linux-gnu.tar.gz.sha256")"
-          sha_linux_arm="$(awk '{print $1}' "dist/rumu-${VERSION}-aarch64-unknown-linux-gnu.tar.gz.sha256")"
+          # A tarball is missing when its build leg failed; its sha stays empty
+          # so only the package managers that need every sha are skipped.
+          sha_of() {
+            local file="dist/rumu-${VERSION}-$1.tar.gz.sha256"
+            if [[ -f "${file}" ]]; then
+              awk '{print $1}' "${file}"
+            fi
+          }
+          sha_macos_arm="$(sha_of aarch64-apple-darwin)"
+          sha_linux_x64="$(sha_of x86_64-unknown-linux-gnu)"
+          sha_linux_arm="$(sha_of aarch64-unknown-linux-gnu)"
 
           {
             echo "sha_macos_arm=${sha_macos_arm}"
@@ -356,7 +375,11 @@ jobs:
 
   publish-homebrew:
     needs: [check, release]
-    if: needs.check.outputs.should_release == 'true'
+    if: >-
+      needs.check.outputs.should_release == 'true' &&
+      needs.release.outputs.sha_macos_arm != '' &&
+      needs.release.outputs.sha_linux_x64 != '' &&
+      needs.release.outputs.sha_linux_arm != ''
     uses: ./.github/workflows/publish-homebrew.yml
     with:
       version: ${{ needs.check.outputs.version }}
@@ -371,7 +394,10 @@ jobs:
 
   publish-aur:
     needs: [check, release]
-    if: needs.check.outputs.should_release == 'true'
+    if: >-
+      needs.check.outputs.should_release == 'true' &&
+      needs.release.outputs.sha_linux_x64 != '' &&
+      needs.release.outputs.sha_linux_arm != ''
     uses: ./.github/workflows/publish-aur.yml
     with:
       version: ${{ needs.check.outputs.version }}
