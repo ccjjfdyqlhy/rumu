@@ -887,7 +887,13 @@ function jumpTo(i: number, smooth = true): void {
             <div
               v-if="vt.shown.value.has(key)"
               :ref="vt.bodyRef(key)"
-              v-enter="vt.enters(key) ? (entry.kind === 'user' ? 'enter-send' : 'enter-rise') : false"
+              v-enter="
+                vt.enters(key)
+                  ? entry.kind === 'user' && !vt.isOpening(key)
+                    ? 'enter-send'
+                    : 'enter-rise'
+                  : false
+              "
               class="flow-root"
             >
               <UserRow v-if="entry.kind === 'user'" :node="entry.node" :context="entry.contextNodes" />

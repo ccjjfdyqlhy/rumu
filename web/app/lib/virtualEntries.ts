@@ -90,6 +90,9 @@ export function useVirtualEntries(opts: {
   const batch = new Set<string>()
   /** Keys whose wrapper plays its entrance when it mounts. */
   const entering = new Set<string>()
+  /** Of those, the ones the view opens on (a refresh or a switch), not ones
+   *  that arrived live afterwards. */
+  const opening = new Set<string>()
   let booted = false
   let width = 0
   /** The entries of the last sync, with their weights. */
@@ -243,6 +246,7 @@ export function useVirtualEntries(opts: {
       filled = false
       held.clear()
       entering.clear()
+      opening.clear()
       batch.clear()
     }
     const grown: string[] = []
@@ -257,7 +261,10 @@ export function useVirtualEntries(opts: {
       const hold = (e: VirtualEntry): boolean => {
         if (e.virtual && weight >= BOOT_WEIGHT && !whole) return false
         held.add(e.key)
-        if (from < 0) entering.add(e.key)
+        if (from < 0) {
+          entering.add(e.key)
+          opening.add(e.key)
+        }
         weight += e.weight
         return true
       }
@@ -267,7 +274,12 @@ export function useVirtualEntries(opts: {
       } else {
         for (let i = list.length - 1; i >= 0 && hold(list[i]!); i--);
       }
-      if (from < 0) for (const e of list) if (!e.virtual) entering.add(e.key)
+      if (from < 0)
+        for (const e of list)
+          if (!e.virtual) {
+            entering.add(e.key)
+            opening.add(e.key)
+          }
     } else {
       // what arrived above the entries known is history loaded late (the
       // main line's earlier part): measured at once, quiet — left to the
@@ -322,6 +334,7 @@ export function useVirtualEntries(opts: {
         if (placed.has(e.key)) batch.add(e.key)
         else held.add(e.key)
         entering.add(e.key)
+        opening.add(e.key)
         weight += e.weight
       }
       if (!weight) return
@@ -456,6 +469,11 @@ export function useVirtualEntries(opts: {
     return entering.has(key)
   }
 
+  /** Whether that entrance belongs to the view opening, not a live arrival. */
+  function isOpening(key: string): boolean {
+    return opening.has(key)
+  }
+
   /** A different view: start over. */
   function reset(): void {
     heights.clear()
@@ -466,6 +484,7 @@ export function useVirtualEntries(opts: {
     placed.clear()
     batch.clear()
     entering.clear()
+    opening.clear()
     known = new Map()
     booted = false
     filled = false
@@ -494,6 +513,7 @@ export function useVirtualEntries(opts: {
     pin,
     resized,
     enters,
+    isOpening,
     reset,
     dispose,
     observer,
