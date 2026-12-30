@@ -64,7 +64,7 @@ function savePersistedTabs(ids: SessionId[]): void {
 
 function saveEphemeralTabs(): void {
   try {
-    const list = [...ephemeralTabs].filter((id) => tabs.ids.includes(id))
+    const list = tabs.ids.filter((id) => ephemeralTabs.has(id))
     if (list.length) sessionStorage.setItem(EPHEMERAL_KEY, JSON.stringify(list))
     else sessionStorage.removeItem(EPHEMERAL_KEY)
   } catch {
@@ -135,6 +135,16 @@ export function promoteTab(id: SessionId): void {
 /** Keep `id`'s tab: no longer the preview. */
 export function keepTab(id: SessionId): void {
   if (tabs.preview === id) tabs.preview = null
+}
+
+/** Move `id`'s tab to `to` (an index in `tabs.ids`, clamped). */
+export function moveTab(id: SessionId, to: number): void {
+  const from = tabs.ids.indexOf(id)
+  if (from < 0) return
+  const clamped = Math.max(0, Math.min(tabs.ids.length - 1, to))
+  if (from === clamped) return
+  tabs.ids.splice(from, 1)
+  tabs.ids.splice(clamped, 0, id)
 }
 
 /** Take `id`'s tab off; the tab now in its place (else the one before it),
