@@ -475,9 +475,6 @@ impl WorkspacePlugin {
         timeout: Option<u64>,
         description: Option<&str>,
     ) -> ToolResult<Option<(Arc<Watch>, WatchGuard<'_>)>> {
-        if resident.is_some() && !cx.call().is_some_and(|c| c.background) {
-            return Err(ToolError::model("`resident` needs `background: true`"));
-        }
         let watch = match args {
             Some(args) => {
                 self.watch_for(cx, args, resident.unwrap_or(true), timeout, description)?
@@ -2010,7 +2007,7 @@ mod tests {
     async fn bash_resident_parameter_and_watch_default() {
         let dir = tempfile::tempdir().unwrap();
 
-        // Foreground `resident` is refused.
+        // Foreground `resident: true` is refused, while `resident: false` is accepted as the default.
         let (plugin, host, _, _, _home) = setup(dir.path(), BranchKind::Main);
         let out = plugin
             .call_tool(
@@ -2028,6 +2025,16 @@ mod tests {
             "{}",
             out.content.text
         );
+        let out = plugin
+            .call_tool(
+                "bash",
+                json!({ "command": "echo hi", "resident": false }),
+                &host.cx(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content.text);
+        assert!(out.content.text.contains("hi"), "{}", out.content.text);
 
         // Background `resident: true` marks the task resident (also in a sub-agent).
         let agent = BranchKind::Agent {
